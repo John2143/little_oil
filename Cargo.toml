@@ -50,8 +50,8 @@ windows = { version = "0.62", features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
 ] }
-tray-icon = "0.26"
-global-hotkey = "0.9"
+tray-icon = "0.27"
+global-hotkey = "0.10"
 
 [build-dependencies]
 winresource = "0.1"
