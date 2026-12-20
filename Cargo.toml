@@ -24,6 +24,9 @@ image = "0.25.9"
 tempfile = "3"
 # egui GUI (`little_oil gui`); tray + global hotkeys are Windows-only deps below.
 eframe = { version = "0.37", features = ["glow"] }
+ocrs = "0.14"
+rten = "0.28"
+sha2 = "0.11.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 mouse-keyboard-input = { version = "0.9", default-features = false }
@@ -52,6 +55,33 @@ windows = { version = "0.62", features = [
 ] }
 tray-icon = "0.26"
 global-hotkey = "0.9"
+
+# ocrs/rten are unusably slow unoptimised (ocrs README), so optimise them
+# even in dev builds; `little_oil market-watch` is otherwise seconds per frame.
+[profile.dev.package.ocrs]
+opt-level = 3
+[profile.dev.package.rten]
+opt-level = 3
+[profile.dev.package.rten-base]
+opt-level = 3
+[profile.dev.package.rten-gemm]
+opt-level = 3
+[profile.dev.package.rten-imageproc]
+opt-level = 3
+[profile.dev.package.rten-onnx]
+opt-level = 3
+[profile.dev.package.rten-parallel]
+opt-level = 3
+[profile.dev.package.rten-sequence]
+opt-level = 3
+[profile.dev.package.rten-shape-inference]
+opt-level = 3
+[profile.dev.package.rten-simd]
+opt-level = 3
+[profile.dev.package.rten-tensor]
+opt-level = 3
+[profile.dev.package.rten-vecmath]
+opt-level = 3
 
 [build-dependencies]
 winresource = "0.1"
