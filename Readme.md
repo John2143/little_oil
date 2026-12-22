@@ -367,6 +367,21 @@ pictures and the reads vote, so a single misread digit does not get through.
 the text clearly matches one item of `src/market_watch/items_poe2.txt`. A book
 shown again within ten seconds, unchanged, is not saved twice.
 
+While recording, a small always-on-top window names the market to open next:
+of `market_watch.markets`, the one recorded longest ago (earlier sessions
+count), then the two after it. It moves on as soon as a book is read with both
+names clear; *Skip* puts a market last. It is only a suggestion: any market you
+hover is saved, and you open each one yourself. Turn it off in the Market tab
+or by closing it. Keep it outside the captured region.
+
+Wayland does not let a window put itself on top, so there the compositor has
+to: float and pin the window with app id `little_oil_next`. In sway:
+
+```
+for_window [app_id="little_oil_next"] floating enable, sticky enable
+no_focus [app_id="little_oil_next"]
+```
+
 ### Market list
 
 For each market in `market_watch.markets` the tab says *Open I Want: X / I
@@ -463,7 +478,7 @@ src/chaos_recipe.rs trade-API recipe collection
 src/item.rs        tooltip parser
 src/market_watch/  market watch: market list and log (mod.rs), record mode
                    (record.rs), OCR (ocr.rs), order-book parser (parse.rs),
-                   item names (names.rs)
+                   item names (names.rs), next market (next.rs)
 src/stash_grid.rs  quad/map grid geometry
 src/test_support.rs FakeBackend + synthetic frames (test builds only)
 examples/fake_poe.rs synthetic "Path of Exile" window for integration tests

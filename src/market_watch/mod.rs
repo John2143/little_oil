@@ -20,6 +20,7 @@
 //! the parser can be re-run on real captures (`little_oil market-watch read`).
 
 mod names;
+pub(crate) mod next;
 pub(crate) mod ocr;
 pub(crate) mod parse;
 pub(crate) mod record;
@@ -37,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// One market to read: the item in the "I Want" slot and the one in "I Have".
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) struct WatchMarket {
     pub want: String,
     pub have: String,
@@ -156,6 +157,11 @@ pub(crate) struct Status {
     pub last: Option<String>,
     /// Why the last read frame was not credited, if it was not.
     pub note: Option<String>,
+    /// Record mode: when each market was last recorded, earlier sessions
+    /// included.
+    pub recorded: next::Times,
+    /// Record mode: when the player skipped a market.
+    pub skipped: next::Times,
     pub done: bool,
 }
 
@@ -270,7 +276,7 @@ impl Pixels {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
