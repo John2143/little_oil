@@ -34,7 +34,7 @@ wl-clipboard-rs = "0.9.3"
 notify-rust = { version = "4.18", default-features = false, features = ["z"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
   "Foundation",
   "Graphics_Capture",
   "Graphics_DirectX_Direct3D11",
@@ -53,8 +53,8 @@ windows = { version = "0.62", features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
 ] }
-tray-icon = "0.26"
-global-hotkey = "0.9"
+tray-icon = "0.28"
+global-hotkey = "0.11"
 
 # ocrs/rten are unusably slow unoptimised (ocrs README), so optimise them
 # even in dev builds; `little_oil market-watch` is otherwise seconds per frame.
