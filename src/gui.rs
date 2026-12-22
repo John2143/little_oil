@@ -471,10 +471,7 @@ impl LittleOilGui {
         std::thread::spawn(move || {
             let result = (|| {
                 let cfg = runner.app.settings.read().market_watch.clone();
-                let reader = crate::market_watch::ocr::OcrReader::load(
-                    cfg.ocr_scale,
-                    cfg.binarize_threshold,
-                )?;
+                let reader = crate::market_watch::ocr::OcrReader::load(cfg.ocr_scale)?;
                 let out_dir = crate::market_watch::output_dir()?;
                 let ctx = runner.ctx.clone();
                 crate::market_watch::run(&runner.app, &reader, &out_dir, &ctl, &status, &|| {
@@ -525,7 +522,6 @@ impl LittleOilGui {
             if let Some(m) = &s.market {
                 ui.label(format!("Market {} of {}", s.index + 1, s.total));
                 ui.label(egui::RichText::new(m.prompt()).heading().strong());
-                ui.label("Hold Alt while hovering to show more levels.");
             }
             ui.label(format!(
                 "Readings here: {} / {} · total: {} · captures: {}",

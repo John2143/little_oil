@@ -72,12 +72,11 @@ pub(crate) struct MarketWatchSettings {
     /// Credited readings before moving to the next market.
     #[serde(default = "default_readings_per_market")]
     pub readings_per_market: u32,
-    /// Upscale factor before OCR (1–4).
+    /// Upscale factor of the plain OCR pass (1–4); the column pass uses two
+    /// more, up to 4. On a 2453×1439 capture 1 read every row and 2–3
+    /// misread some, so check any change with `market-watch read`.
     #[serde(default = "default_ocr_scale")]
     pub ocr_scale: u32,
-    /// Cut-off of the inverted OCR pass (0–255).
-    #[serde(default = "default_binarize_threshold")]
-    pub binarize_threshold: u8,
     /// Keep the captured frame of every reading as a PNG.
     #[serde(default = "default_save_frames")]
     pub save_frames: bool,
@@ -104,10 +103,7 @@ fn default_readings_per_market() -> u32 {
     1
 }
 fn default_ocr_scale() -> u32 {
-    2
-}
-fn default_binarize_threshold() -> u8 {
-    140
+    1
 }
 fn default_save_frames() -> bool {
     true
@@ -122,7 +118,6 @@ impl Default for MarketWatchSettings {
             settle_frames: default_settle_frames(),
             readings_per_market: default_readings_per_market(),
             ocr_scale: default_ocr_scale(),
-            binarize_threshold: default_binarize_threshold(),
             save_frames: default_save_frames(),
         }
     }
@@ -377,7 +372,7 @@ pub(crate) fn run_cli(app: &App) -> anyhow::Result<()> {
     let cfg = app.settings.read().market_watch.clone();
     check_ready(&cfg)?;
     println!("Loading OCR models (the first run downloads ~12 MB)…");
-    let reader = ocr::OcrReader::load(cfg.ocr_scale, cfg.binarize_threshold)?;
+    let reader = ocr::OcrReader::load(cfg.ocr_scale)?;
     let out_dir = output_dir()?;
     println!("Logging to {}", out_dir.join("readings.jsonl").display());
     let ctl = Control::default();
@@ -412,7 +407,7 @@ pub(crate) fn run_cli(app: &App) -> anyhow::Result<()> {
 /// screenshots and print the result as JSON. For tuning the parser.
 pub(crate) fn read_files(app: &App, files: &[PathBuf]) -> anyhow::Result<()> {
     let cfg = app.settings.read().market_watch.clone();
-    let reader = ocr::OcrReader::load(cfg.ocr_scale, cfg.binarize_threshold)?;
+    let reader = ocr::OcrReader::load(cfg.ocr_scale)?;
     for path in files {
         let frame = ocr::load_frame(path)?;
         let text = reader.read(&frame)?;

@@ -8,10 +8,15 @@
 //!
 //! Each frame is read twice (see [`super::parse`] for why). The plain pass
 //! reads the whole region, upscaled by `ocr_scale`. Its headings locate the
-//! tooltip, and the second pass reads only that crop, upscaled one step more,
-//! inverted and thresholded so the cream-on-brown text becomes black on white
-//! (thresholding the whole panel turns the background art into noise). Word
+//! tables and the split between their Ratio and Stock columns. The second
+//! pass reads each column on its own, upscaled two steps more and inverted
+//! so the cream-on-brown text becomes dark on light. Reading the columns
+//! apart keeps OCR from running a ratio into its stock (`1:27.4050`). Word
 //! boxes of both passes are mapped back to frame pixels.
+//!
+//! On a real 2453×1439 capture, thresholding the inverted image (as for the
+//! downscaled web screenshot the first version was tuned on) broke the text
+//! into noise; the plain contrast stretch reads every number.
 
 use super::parse::{FrameText, Line, Word};
 use crate::screenshot::ScreenshotData;
@@ -90,13 +95,12 @@ fn ensure_model(dir: &Path, name: &str, url: &str, sha256: &str) -> anyhow::Resu
 pub(crate) struct OcrReader {
     engine: OcrEngine,
     scale: u32,
-    threshold: u8,
 }
 
 impl OcrReader {
     /// Load (downloading on first use) the models. `scale` is the upscale
-    /// factor before OCR; `threshold` the cut-off of the inverted pass.
-    pub(crate) fn load(scale: u32, threshold: u8) -> anyhow::Result<Self> {
+    /// factor of the plain pass; the column pass uses two more.
+    pub(crate) fn load(scale: u32) -> anyhow::Result<Self> {
         let dir = model_dir()?;
         let mut models = Vec::with_capacity(2);
         for (name, url, sha) in MODELS {
@@ -117,8 +121,18 @@ impl OcrReader {
         Ok(Self {
             engine,
             scale: scale.clamp(1, 4),
-            threshold,
         })
+    }
+
+    /// The inverted pass over the `(x, y, w, h)` crop of `rgb`.
+    fn ocr_inverted(
+        &self,
+        rgb: &image::RgbImage,
+        (x, y, w, h): (u32, u32, u32, u32),
+        scale: u32,
+    ) -> anyhow::Result<Vec<Line>> {
+        let crop = invert(&image::imageops::crop_imm(rgb, x, y, w, h).to_image());
+        self.ocr(&upscale(&crop, scale), scale, (x as i32, y as i32))
     }
 
     /// OCR `rgb`, which is a crop at `offset` of the frame upscaled by
@@ -165,16 +179,22 @@ impl Reader for OcrReader {
     fn read(&self, frame: &ScreenshotData) -> anyhow::Result<FrameText> {
         let rgb = to_rgb(frame);
         let plain = self.ocr(&upscale(&rgb, self.scale), self.scale, (0, 0))?;
-        let (x, y, w, h) = super::parse::tooltip_box(&plain)
-            .and_then(|b| clamp_box(b, rgb.dimensions()))
-            .unwrap_or((0, 0, rgb.width(), rgb.height()));
-        let crop = image::imageops::crop_imm(&rgb, x, y, w, h).to_image();
-        let crop_scale = (self.scale + 1).min(4);
-        let binarized = binarize(&upscale(&crop, crop_scale), self.threshold);
-        Ok(FrameText {
-            plain,
-            binarized: self.ocr(&binarized, crop_scale, (x as i32, y as i32))?,
-        })
+        let inverted = match super::parse::tooltip_columns(&plain) {
+            Some(c) => {
+                let scale = (self.scale + 2).min(4);
+                let mut lines = Vec::new();
+                for (x0, x1) in [(c.x0, c.split), (c.split, c.x1)] {
+                    if let Some(b) = clamp_box((x0, c.y0, x1 - x0, c.y1 - c.y0), rgb.dimensions()) {
+                        lines.extend(self.ocr_inverted(&rgb, b, scale)?);
+                    }
+                }
+                lines
+            }
+            // No headings in the plain pass: the inverted one may still find
+            // them, but the whole region upscaled further would be slow.
+            None => self.ocr_inverted(&rgb, (0, 0, rgb.width(), rgb.height()), self.scale)?,
+        };
+        Ok(FrameText { plain, inverted })
     }
 }
 
@@ -206,14 +226,13 @@ fn upscale(img: &image::RgbImage, scale: u32) -> image::RgbImage {
     )
 }
 
-/// Luminance, contrast-stretched and inverted, then cut at `threshold`:
-/// light tooltip text becomes black on white.
-pub(crate) fn binarize(img: &image::RgbImage, threshold: u8) -> image::RgbImage {
+/// Luminance, contrast-stretched and inverted: light tooltip text becomes
+/// dark on light.
+fn invert(img: &image::RgbImage) -> image::RgbImage {
     let mut out = img.clone();
     for p in out.pixels_mut() {
         let l = 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
-        let inverted = 255.0 - ((l - 40.0) * 2.2).clamp(0.0, 255.0);
-        let v = if inverted < threshold as f32 { 0 } else { 255 };
+        let v = (255.0 - ((l - 40.0) * 2.2).clamp(0.0, 255.0)) as u8;
         *p = image::Rgb([v, v, v]);
     }
     out
@@ -237,7 +256,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn binarize_turns_light_text_black_and_dark_background_white() {
+    fn invert_turns_light_text_dark_and_dark_background_light() {
         let img = image::RgbImage::from_fn(2, 1, |x, _| {
             if x == 0 {
                 image::Rgb([230, 215, 180]) // cream text
@@ -245,9 +264,9 @@ mod tests {
                 image::Rgb([40, 32, 25]) // brown background
             }
         });
-        let out = binarize(&img, 140);
+        let out = invert(&img);
         assert_eq!(out.get_pixel(0, 0).0, [0, 0, 0]);
-        assert_eq!(out.get_pixel(1, 0).0, [255, 255, 255]);
+        assert!(out.get_pixel(1, 0).0[0] > 245);
     }
 
     #[test]

@@ -3,28 +3,30 @@
 //!
 //! The tooltip (hover the Market Ratio in the Currency Exchange) shows two
 //! tables, "Available Trades" and "Competing Trades", each with a Ratio and a
-//! Stock column, e.g.
+//! Stock column (here Divine Orb for Chaos Orb):
 //!
 //! ```text
-//!        MARKET RATIO
-//!           1 : 4
 //!      AVAILABLE TRADES
-//!      Ratio     Stock
-//!      1 : 4       64
-//!      1 : 5        2
+//!      Ratio      Stock
+//!      1 : 27.40     50
+//!      1 : 27.44     18
+//!    < 1 : 27.60 15,120
 //!     COMPETING TRADES
-//!      Ratio     Stock
-//!      1 : 1      699
-//!    2.50 : 1       2
+//!      Ratio      Stock
+//!      1 : 27.40  2,000
+//!    > 1 : 27.36 1,431,668
 //! ```
 //!
+//! The row marked `<` or `>` totals the stock of every level past the ones
+//! listed; it is parsed as a [`Level`] with `beyond` set. Older captures also
+//! show a "MARKET RATIO" line above the tables.
+//!
 //! OCR runs twice per frame (see [`super::ocr`]): once on the plain capture,
-//! which reads the headers and the stock column well, and once on an inverted,
-//! thresholded copy, which reads the ratios (the plain pass often turns the
-//! colon into an 8). The table geometry comes from whichever pass found the
-//! headers and is applied to both; each row then takes its ratio from the
-//! thresholded pass and its stock from the plain pass, falling back to the
-//! other pass when one fails to parse.
+//! which finds the headings and item names, and once on inverted, upscaled
+//! crops of the Ratio and Stock columns, which reads the numbers. The table
+//! geometry comes from whichever pass found the headings and is applied to
+//! both; each row takes its ratio and stock from the inverted pass, falling
+//! back to the plain pass when one fails to parse.
 
 use serde::{Deserialize, Serialize};
 
@@ -61,12 +63,12 @@ pub(crate) struct Line {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct FrameText {
     pub plain: Vec<Line>,
-    pub binarized: Vec<Line>,
+    pub inverted: Vec<Line>,
 }
 
 impl FrameText {
     fn passes(&self) -> [&[Line]; 2] {
-        [&self.plain, &self.binarized]
+        [&self.plain, &self.inverted]
     }
 }
 
@@ -75,6 +77,9 @@ impl FrameText {
 pub(crate) struct Level {
     pub ratio: [f64; 2],
     pub stock: u64,
+    /// The `<`/`>` row: total stock past the listed levels, `ratio` being
+    /// where it starts.
+    pub beyond: bool,
 }
 
 /// The parsed tooltip.
@@ -83,7 +88,8 @@ pub(crate) struct Book {
     pub market_ratio: Option<[f64; 2]>,
     pub available: Vec<Level>,
     pub competing: Vec<Level>,
-    /// Rows whose ratio or stock could not be read in either pass.
+    /// Rows whose ratio or stock could not be read in either pass, or whose
+    /// ratio breaks the table's price order (a misread, see [`in_order`]).
     pub unparsed_rows: u32,
 }
 
@@ -99,7 +105,8 @@ impl Book {
                 .iter()
                 .map(|l| {
                     format!(
-                        "{}:{} ×{}",
+                        "{}{}:{} ×{}",
+                        if l.beyond { "beyond " } else { "" },
                         fmt_num(l.ratio[0]),
                         fmt_num(l.ratio[1]),
                         l.stock
@@ -136,48 +143,131 @@ pub(crate) fn parse(text: &FrameText) -> Option<Book> {
     let tol = row_tolerance(text);
 
     let mut book = Book::default();
-    for (section, levels) in [
-        (&geometry.available, &mut book.available),
-        (&geometry.competing, &mut book.competing),
+    for (section, levels, ascending) in [
+        (&geometry.available, &mut book.available, true),
+        (&geometry.competing, &mut book.competing, false),
     ] {
         let Some(section) = section else { continue };
         let plain = rows(&text.plain, section, tol);
-        let binarized = rows(&text.binarized, section, tol);
-        for (p, b) in pair_rows(&plain, &binarized, tol) {
-            let ratio = b
-                .and_then(|r| ratio_in_words(&r.ratio))
-                .or_else(|| p.and_then(|r| ratio_in_words(&r.ratio)));
-            let stock = p
-                .and_then(|r| parse_stock(&r.stock))
-                .or_else(|| b.and_then(|r| parse_stock(&r.stock)));
+        let inverted = rows(&text.inverted, section, tol);
+        for (p, i) in pair_rows(&plain, &inverted, tol) {
+            // A word spanning both columns ("1:27.4050") cannot be split
+            // safely, so that pass gives the row no values.
+            let readable = |r: &&RawRow| !r.merged;
+            let (pr, ir) = (p.filter(readable), i.filter(readable));
+            let ratio = agreed_ratio(
+                ir.and_then(|r| ratio_in_words(&r.ratio)),
+                pr.and_then(|r| ratio_in_words(&r.ratio)),
+            );
+            let stock = agreed(
+                ir.and_then(|r| parse_stock(&r.stock)),
+                pr.and_then(|r| parse_stock(&r.stock)),
+            );
+            let seen = || [p, i].into_iter().flatten();
             match (ratio, stock) {
-                (Some(ratio), Some(stock)) => levels.push(Level { ratio, stock }),
+                (Some(ratio), Some(stock)) => levels.push(Level {
+                    ratio,
+                    stock,
+                    beyond: seen().any(|r| r.beyond_mark),
+                }),
                 // Stray glyphs from the background (a lone "T" or "1") are not
                 // a row; a row has digits in both columns in some pass.
-                _ if [p, b].into_iter().flatten().any(RawRow::has_digits_left)
-                    && [p, b].into_iter().flatten().any(RawRow::has_digits_right) =>
+                _ if seen().any(|r| r.has_digits_left())
+                    && seen().any(|r| r.has_digits_right()) =>
                 {
                     book.unparsed_rows += 1
                 }
                 _ => {}
             }
         }
+        let read = levels.len();
+        *levels = in_order(std::mem::take(levels), ascending);
+        book.unparsed_rows += (read - levels.len()) as u32;
     }
 
     if let Some((top, bottom)) = geometry.market_ratio_band {
         let (left, right) = geometry.x_range();
-        book.market_ratio = [&text.binarized, &text.plain]
-            .into_iter()
-            .find_map(|lines| {
-                let mut band: Vec<&Word> = words(lines)
-                    .filter(|w| w.cy() > top && w.cy() < bottom)
-                    .filter(|w| w.cx() > left && w.cx() < right)
-                    .collect();
-                band.sort_by_key(|w| (w.cy(), w.x));
-                ratio_in_words(&band.iter().map(|w| w.text.clone()).collect::<Vec<_>>())
-            });
+        book.market_ratio = [&text.inverted, &text.plain].into_iter().find_map(|lines| {
+            let mut band: Vec<&Word> = words(lines)
+                .filter(|w| w.cy() > top && w.cy() < bottom)
+                .filter(|w| w.cx() > left && w.cx() < right)
+                .collect();
+            band.sort_by_key(|w| (w.cy(), w.x));
+            ratio_in_words(&band.iter().map(|w| w.text.clone()).collect::<Vec<_>>())
+        });
     }
     Some(book)
+}
+
+/// The value both passes read, or the one only one of them read. Passes that
+/// read different values (`27.36` and `27.16`) leave the row unread: one of
+/// them misread a digit, and nothing says which.
+fn agreed<T: PartialEq>(a: Option<T>, b: Option<T>) -> Option<T> {
+    match (a, b) {
+        (Some(a), Some(b)) => (a == b).then_some(a),
+        (a, b) => a.or(b),
+    }
+}
+
+/// [`agreed`] for ratios, except that OCR often drops a decimal point and
+/// never adds one in the right place: when the passes differ only by a lost
+/// point (`27.36` and `2736`), the dotted reading wins.
+fn agreed_ratio(a: Option<[f64; 2]>, b: Option<[f64; 2]>) -> Option<[f64; 2]> {
+    let lost_point = |dotted: f64, plain: f64| {
+        dotted.fract() != 0.0 && plain.fract() == 0.0 && (dotted * 100.0).round() == plain
+    };
+    let sides_match =
+        |x: [f64; 2], y: [f64; 2]| (0..2).all(|i| x[i] == y[i] || lost_point(x[i], y[i]));
+    match (a, b) {
+        (Some(x), Some(y)) if sides_match(x, y) => Some(x),
+        (Some(x), Some(y)) if sides_match(y, x) => Some(y),
+        (a, b) => agreed(a, b),
+    }
+}
+
+/// The levels on every longest run, in table order, whose price (right side
+/// per left side) never falls (`ascending`, Available Trades: the cheapest
+/// offer first) or never rises (Competing Trades: the best bid first). The
+/// game sorts both tables that way, so a level off the order is a misread,
+/// e.g. `27.36` read as `2736` once its dot was lost. When the order cannot
+/// tell which of two levels is wrong (`27.40, 2.31, 27.50`), both go.
+fn in_order(levels: Vec<Level>, ascending: bool) -> Vec<Level> {
+    let key = |l: &Level| {
+        let v = l.ratio[1] / l.ratio[0];
+        if ascending { v } else { -v }
+    };
+    let n = levels.len();
+    let fits = |a: usize, b: usize| key(&levels[a]) <= key(&levels[b]);
+    // ends[i] / starts[i]: the longest ordered run ending / starting at i.
+    let mut ends = vec![1; n];
+    for i in 0..n {
+        ends[i] = 1
+            + (0..i)
+                .filter(|&j| fits(j, i))
+                .map(|j| ends[j])
+                .max()
+                .unwrap_or(0);
+    }
+    let mut starts = vec![1; n];
+    for i in (0..n).rev() {
+        starts[i] = 1
+            + (i + 1..n)
+                .filter(|&j| fits(i, j))
+                .map(|j| starts[j])
+                .max()
+                .unwrap_or(0);
+    }
+    let longest = ends.iter().copied().max().unwrap_or(0);
+    let on_some = |i: usize| ends[i] + starts[i] - 1 == longest;
+    // On some longest run, and alone at its position in such runs: on all.
+    let keep: Vec<bool> = (0..n)
+        .map(|i| on_some(i) && (0..n).filter(|&j| on_some(j) && ends[j] == ends[i]).count() == 1)
+        .collect();
+    levels
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(l, k)| k.then_some(l))
+        .collect()
 }
 
 /// Band and column split of one table.
@@ -197,11 +287,13 @@ struct Section {
 struct Geometry {
     available: Option<Section>,
     competing: Option<Section>,
-    /// y band between the "MARKET RATIO" heading and the first table.
+    /// y band under the "MARKET RATIO" heading, above the first table.
     market_ratio_band: Option<(i32, i32)>,
     /// Top of the tooltip: the "MARKET RATIO" heading, else the first table
     /// heading.
     top: i32,
+    /// Height of a heading word.
+    word_h: i32,
 }
 
 impl Geometry {
@@ -215,19 +307,30 @@ impl Geometry {
     }
 }
 
-/// Bounding box `(x, y, w, h)` of the tooltip in `lines`' coordinates: the
-/// table columns from the market-ratio heading to the last word under them,
-/// padded by a word height. `None` without a table heading.
-pub(crate) fn tooltip_box(lines: &[Line]) -> Option<(i32, i32, i32, i32)> {
+/// Where the tooltip's tables are, in `lines`' coordinates: `x0..split` holds
+/// the Ratio column, `split..x1` the Stock column, and `y0..y1` runs from the
+/// top heading to the last row, padded by a word height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Columns {
+    pub x0: i32,
+    pub split: i32,
+    pub x1: i32,
+    pub y0: i32,
+    pub y1: i32,
+}
+
+/// The tooltip's [`Columns`], or `None` without a table heading.
+pub(crate) fn tooltip_columns(lines: &[Line]) -> Option<Columns> {
     let g = find_geometry(lines)?;
     let (x0, x1) = g.x_range();
-    let below: Vec<&Word> = words(lines)
-        .filter(|w| w.cx() > x0 && w.cx() < x1 && w.y >= g.top)
-        .collect();
-    let pad = below.iter().map(|w| w.h).max().unwrap_or(10);
-    let y1 = below.iter().map(|w| w.bottom()).max()? + pad;
-    let y0 = g.top - pad;
-    Some((x0, y0, x1 - x0, y1 - y0))
+    let last = g.competing.or(g.available)?;
+    Some(Columns {
+        x0,
+        split: last.split_x,
+        x1,
+        y0: g.top - g.word_h,
+        y1: last.bottom + g.word_h,
+    })
 }
 
 fn words(lines: &[Line]) -> impl Iterator<Item = &Word> {
@@ -264,6 +367,8 @@ fn find_geometry(lines: &[Line]) -> Option<Geometry> {
             .filter(|w| w.y > anchor.y && is_word(w, target, 1))
             .min_by_key(|w| w.y)
     };
+    // A section and how sure its column split is: 2 from both column
+    // headings, 1 from one, 0 from the table heading alone.
     let section = |anchor: &Word, bottom: i32| {
         let stock = header_below(anchor, "STOCK").filter(|s| s.y < bottom);
         let ratio = header_below(anchor, "RATIO").filter(|r| r.y < bottom);
@@ -273,35 +378,77 @@ fn find_geometry(lines: &[Line]) -> Option<Geometry> {
             .map(Word::bottom)
             .max()
             .unwrap_or(anchor.bottom());
-        let split_x = match (ratio, stock) {
-            (Some(r), Some(s)) if r.x + r.w < s.x => (r.x + r.w + s.x) / 2,
-            (_, Some(s)) => s.x - s.w / 4,
+        let (split_x, sure) = match (ratio, stock) {
+            (Some(r), Some(s)) if r.x + r.w < s.x => ((r.x + r.w + s.x) / 2, 2),
+            (_, Some(s)) => (s.x - s.w / 4, 1),
+            (Some(r), None) => (r.x + r.w + r.h, 1),
             // No column headings: split halfway across the anchor.
-            _ => anchor.cx(),
+            _ => (anchor.cx(), 0),
         };
         let margin = anchor.w / 2;
         let left = ratio.map_or(anchor.x, |r| r.x.min(anchor.x)) - margin;
         let right = stock.map_or(anchor.x + anchor.w, |s| {
             (s.x + s.w).max(anchor.x + anchor.w)
         }) + margin;
-        Section {
+        let section = Section {
             top: header_bottom,
             bottom,
             left,
             right,
             split_x,
-        }
+        };
+        (section, sure)
     };
 
+    let mut tables = [
+        available.map(|a| section(a, competing.map_or(i32::MAX, |c| c.y))),
+        competing.map(|c| section(c, i32::MAX)),
+    ];
+    // Both tables share their columns: use the surest split and the union
+    // of their extents for both.
+    let flat = || tables.iter().flatten();
+    let split_x = flat()
+        .max_by_key(|(_, sure)| *sure)
+        .map(|(s, _)| s.split_x)?;
+    let left = flat().map(|(s, _)| s.left).min()?;
+    let right = flat().map(|(s, _)| s.right).max()?;
+    for (s, _) in tables.iter_mut().flatten() {
+        (s.split_x, s.left, s.right) = (split_x, left, right);
+    }
+
+    // The last table ends at its last row: the first gap of three heading
+    // heights below it ends the tooltip (the HUD under it is not rows).
+    let last = competing.or(available).expect("checked above");
+    let mut below: Vec<&Word> = all
+        .iter()
+        .copied()
+        .filter(|w| w.y > last.y && w.cx() > left && w.cx() < right)
+        .collect();
+    below.sort_by_key(|w| w.y);
+    let mut bottom = last.bottom();
+    for w in below {
+        if w.y > bottom + 3 * last.h {
+            break;
+        }
+        bottom = bottom.max(w.bottom());
+    }
+    if let Some((s, _)) = tables.iter_mut().flatten().last() {
+        s.bottom = bottom;
+    }
+
     let first_table = available.or(competing).expect("checked above");
+    let [available, competing] = tables.map(|t| t.map(|(s, _)| s));
     Some(Geometry {
         top: market.map_or(first_table.y, |m| m.y),
-        available: available.map(|a| section(a, competing.map_or(i32::MAX, |c| c.y))),
-        competing: competing.map(|c| section(c, i32::MAX)),
+        word_h: first_table.h,
+        available,
+        competing,
+        // The value sits right under its heading; a band reaching the next
+        // heading found would swallow a table whose own heading OCR missed.
         market_ratio_band: market.map(|m| {
             (
                 m.bottom() - m.h / 4,
-                available.or(competing).map_or(i32::MAX, |a| a.y),
+                first_table.y.min(m.bottom() + 2 * m.h),
             )
         }),
     })
@@ -330,6 +477,10 @@ struct RawRow {
     /// Words left of the column split, in reading order.
     ratio: Vec<String>,
     stock: String,
+    /// A word straddles the column split; it is in both `ratio` and `stock`.
+    merged: bool,
+    /// The ratio text carries the `<`/`>` of the past-the-list row.
+    beyond_mark: bool,
 }
 
 impl RawRow {
@@ -367,32 +518,52 @@ fn rows(lines: &[Line], section: &Section, tol: i32) -> Vec<RawRow> {
     out.into_iter()
         .map(|(cy, mut row)| {
             row.sort_by_key(|w| w.x);
+            let straddles = |w: &&Word| w.x < section.split_x && w.x + w.w > section.split_x;
             let side = |right: bool| {
                 row.iter()
-                    .filter(|w| (w.cx() >= section.split_x) == right)
+                    .filter(|w| straddles(w) || (w.cx() >= section.split_x) == right)
                     .map(|w| w.text.clone())
                     .collect::<Vec<_>>()
             };
+            let ratio = side(false);
+            let beyond_mark = has_beyond_mark(&ratio.join(" "));
             RawRow {
                 cy,
-                ratio: side(false),
+                ratio,
                 stock: side(true).join(" "),
+                merged: row.iter().any(straddles),
+                beyond_mark,
             }
         })
         .collect()
+}
+
+/// Whether ratio text carries the arrow of the past-the-list row. OCR reads
+/// the arrow as `<`, `>` or a parenthesis, none of which appear in a ratio
+/// otherwise, or as a 0 glued to the left number (`01: 27.60`); the game
+/// never shows a leading zero.
+fn has_beyond_mark(ratio: &str) -> bool {
+    let left = ratio.split([':', ';']).next().unwrap_or("");
+    let glued_zero = left.split_whitespace().last().is_some_and(|t| {
+        let t = t.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+        t.len() >= 2
+            && t.starts_with(['0', 'O', 'o'])
+            && t[1..].starts_with(|c: char| c.is_ascii_digit())
+    });
+    ratio.contains(['<', '>', '‹', '›', '«', '»', '(', ')']) || (ratio.contains(':') && glued_zero)
 }
 
 /// Match rows of the two passes by y. Every row of either pass appears once,
 /// in top-to-bottom order.
 fn pair_rows<'a>(
     plain: &'a [RawRow],
-    binarized: &'a [RawRow],
+    inverted: &'a [RawRow],
     tol: i32,
 ) -> Vec<(Option<&'a RawRow>, Option<&'a RawRow>)> {
-    let mut used = vec![false; binarized.len()];
+    let mut used = vec![false; inverted.len()];
     let mut out: Vec<(i32, Option<&RawRow>, Option<&RawRow>)> = Vec::new();
     for p in plain {
-        let m = binarized
+        let m = inverted
             .iter()
             .enumerate()
             .filter(|(i, b)| !used[*i] && (b.cy - p.cy).abs() <= tol)
@@ -401,9 +572,9 @@ fn pair_rows<'a>(
         if let Some(i) = m {
             used[i] = true;
         }
-        out.push((p.cy, Some(p), m.map(|i| &binarized[i])));
+        out.push((p.cy, Some(p), m.map(|i| &inverted[i])));
     }
-    for (i, b) in binarized.iter().enumerate() {
+    for (i, b) in inverted.iter().enumerate() {
         if !used[i] {
             out.push((b.cy, None, Some(b)));
         }
@@ -420,27 +591,57 @@ fn ratio_in_words(words: &[String]) -> Option<[f64; 2]> {
         .find_map(|n| words.windows(n).find_map(|win| parse_ratio(&win.join(" "))))
 }
 
-/// `"1 : 4"` → `[1, 4]`, `"2.50:1"` → `[2.5, 1]`. Tolerates OCR noise around
-/// the numbers and doubled colons; rejects text without a colon, because
-/// guessing where a misread separator was is how `1 : 4` becomes 184.
+/// `"1 : 4"` → `[1, 4]`, `"2.50:1"` → `[2.5, 1]`, `"< 1: 27.60"` →
+/// `[1, 27.6]`.
+///
+/// Each side is the number token next to the colon, with digit look-alikes
+/// mapped and other glyphs dropped. Text without a colon is rejected, because
+/// guessing where a misread separator was is how `1 : 4` becomes 184. A
+/// number must be a whole number or have exactly two decimals, as the game
+/// shows them, so `27.4050` (a ratio run into its stock) and `27.4` (a
+/// dropped digit) are rejected rather than misread.
+///
+/// The game always shows one side as 1, so when one side is missing or
+/// unreadable and the other is not 1 (`": 27.57"`, its "1" lost), that side
+/// is 1.
 pub(crate) fn parse_ratio(s: &str) -> Option<[f64; 2]> {
-    let mut cleaned = String::new();
-    for c in s.chars() {
-        let c = match c {
-            ';' | '：' | '∶' => ':',
-            c => c,
-        };
-        if c.is_ascii_digit() || c == '.' || (c == ':' && !cleaned.ends_with(':')) {
-            cleaned.push(c);
-        }
-    }
-    let cleaned = cleaned.trim_matches(|c| c == '.' || c == ':');
-    let (a, b) = cleaned.split_once(':')?;
-    if b.contains(':') {
+    let s = s.replace([';', '：', '∶'], ":");
+    let (left, right) = s.split_once(':')?;
+    let right = right.trim_start_matches([':', ' ']);
+    if right.contains(':') {
         return None;
     }
-    let num = |t: &str| t.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
-    Some([num(a)?, num(b)?])
+    let clean = |token: &str| -> String {
+        token
+            .chars()
+            .filter_map(|c| match c {
+                '0'..='9' | '.' => Some(c),
+                'O' | 'o' => Some('0'),
+                'l' | 'I' | '|' | '!' => Some('1'),
+                _ => None,
+            })
+            .collect()
+    };
+    // The token next to the colon, skipping glyphs that clean to nothing.
+    let a = left
+        .split_whitespace()
+        .rev()
+        .map(clean)
+        .find(|t| !t.is_empty());
+    let b = right.split_whitespace().map(clean).find(|t| !t.is_empty());
+    let num = |t: &str| -> Option<f64> {
+        let (whole, frac) = t.split_once('.').unwrap_or((t, "00"));
+        if whole.is_empty() || frac.len() != 2 || !frac.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        t.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)
+    };
+    match (a.as_deref().and_then(num), b.as_deref().and_then(num)) {
+        (Some(a), Some(b)) => Some([a, b]),
+        (None, Some(b)) if b != 1.0 => Some([1.0, b]),
+        (Some(a), None) if a != 1.0 => Some([a, 1.0]),
+        _ => None,
+    }
 }
 
 /// `"699"` → 699, `"1,204"` → 1204. Rejects text with letters other than the
@@ -457,7 +658,8 @@ pub(crate) fn parse_stock(s: &str) -> Option<u64> {
             _ => return None,
         }
     }
-    digits.parse().ok()
+    // A listed level always has stock.
+    digits.parse().ok().filter(|&n| n > 0)
 }
 
 /// Whether `name` (an item name, e.g. "Lesser Jeweller's Orb") appears in the
@@ -554,7 +756,7 @@ pub(crate) mod tests {
 
     /// The reference tooltip (Lesser Jeweller's Orb for Artificer's Orb) as the
     /// two OCR passes saw it: the plain pass reads headings and stock but turns
-    /// most colons into 8s; the thresholded pass reads the ratios but mangles
+    /// most colons into 8s; the inverted pass reads the ratios but mangles
     /// the headings and one stock value.
     pub(crate) fn reference_text() -> FrameText {
         FrameText {
@@ -591,7 +793,7 @@ pub(crate) mod tests {
                     w("1", 263, 252, 8),
                 ]),
             ],
-            binarized: vec![
+            inverted: vec![
                 line(vec![w("S", 200, 10, 10)]),
                 line(vec![w("1:4", 220, 28, 30)]),
                 line(vec![w("LE", 175, 50, 20)]),
@@ -618,6 +820,7 @@ pub(crate) mod tests {
         let lv = |a: f64, b: f64, stock: u64| Level {
             ratio: [a, b],
             stock,
+            beyond: false,
         };
         assert_eq!(book.market_ratio, Some([1.0, 4.0]));
         assert_eq!(
@@ -643,8 +846,8 @@ pub(crate) mod tests {
     #[test]
     fn a_row_unreadable_in_both_passes_is_counted_not_guessed() {
         let mut text = reference_text();
-        // Drop the thresholded "3:1" so only the plain ".3 81" is left.
-        text.binarized.retain(|l| l.text != "3:1");
+        // Drop the inverted "3:1" so only the plain ".3 81" is left.
+        text.inverted.retain(|l| l.text != "3:1");
         let book = parse(&text).unwrap();
         assert_eq!(book.competing.len(), 3);
         assert_eq!(book.unparsed_rows, 1);
@@ -654,7 +857,7 @@ pub(crate) mod tests {
     fn no_headings_means_no_book() {
         let text = FrameText {
             plain: vec![line(vec![w("Lesser", 10, 50, 50)])],
-            binarized: vec![],
+            inverted: vec![],
         };
         assert_eq!(parse(&text), None);
         assert_eq!(parse(&FrameText::default()), None);
@@ -665,8 +868,8 @@ pub(crate) mod tests {
         let mut text = reference_text();
         // The balance-scale icon read as "4" right before the market ratio,
         // and lone background glyphs inside both tables.
-        text.binarized[1] = line(vec![w("4", 205, 28, 10), w("1:4", 220, 28, 30)]);
-        text.binarized.push(line(vec![w("T", 180, 140, 8)]));
+        text.inverted[1] = line(vec![w("4", 205, 28, 10), w("1:4", 220, 28, 30)]);
+        text.inverted.push(line(vec![w("T", 180, 140, 8)]));
         text.plain.push(line(vec![w("1", 263, 268, 8)]));
         let book = parse(&text).unwrap();
         assert_eq!(book.market_ratio, Some([1.0, 4.0]));
@@ -681,6 +884,7 @@ pub(crate) mod tests {
         assert_eq!(ratio_in_words(&v(&["4", "1:4"])), Some([1.0, 4.0]));
         assert_eq!(ratio_in_words(&v(&["1:", "10"])), Some([1.0, 10.0]));
         assert_eq!(ratio_in_words(&v(&["1", ":", "4"])), Some([1.0, 4.0]));
+        assert_eq!(ratio_in_words(&v(&["<", "1:", "27.60"])), Some([1.0, 27.6]));
         assert_eq!(ratio_in_words(&v(&["184"])), None);
         assert_eq!(ratio_in_words(&[]), None);
     }
@@ -701,6 +905,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn ratios_read_the_tokens_beside_the_colon() {
+        assert_eq!(parse_ratio("< 1: 27.60"), Some([1.0, 27.6]));
+        assert_eq!(parse_ratio("1 1: 27.36"), Some([1.0, 27.36]));
+        assert_eq!(parse_ratio("|: 27.50"), Some([1.0, 27.5]));
+        assert_eq!(parse_ratio("1-: 27.60"), Some([1.0, 27.6]));
+        assert_eq!(parse_ratio("1 : 27.4O"), Some([1.0, 27.4]));
+    }
+
+    #[test]
+    fn ratio_numbers_need_none_or_two_decimals() {
+        // A ratio run into its stock, a dropped digit, a stray dot.
+        assert_eq!(parse_ratio("1:27.4050"), None);
+        assert_eq!(parse_ratio("1:27.402,000"), None);
+        assert_eq!(parse_ratio("1:27.4"), None);
+        assert_eq!(parse_ratio("1:.27.40"), None);
+        // ".50 : 1" lost the "2" of 2.50; it must not become 50 : 1.
+        assert_eq!(parse_ratio(".50 : 1"), None);
+    }
+
+    #[test]
+    fn a_lost_side_is_one_only_when_the_other_side_is_not() {
+        assert_eq!(parse_ratio(": 27.57"), Some([1.0, 27.57]));
+        assert_eq!(parse_ratio("2.50 :"), Some([2.5, 1.0]));
+        assert_eq!(parse_ratio("1.:27.44"), Some([1.0, 27.44]));
+        // "x : 1" with x lost could be anything.
+        assert_eq!(parse_ratio(": 1"), None);
+        assert_eq!(parse_ratio("1 :"), None);
+        assert_eq!(parse_ratio(":"), None);
+    }
+
+    #[test]
     fn words_beside_the_tooltip_are_not_rows() {
         let mut text = reference_text();
         // An item name level with the first available row, left of the table.
@@ -711,21 +946,201 @@ pub(crate) mod tests {
             book.available[0],
             Level {
                 ratio: [1.0, 4.0],
-                stock: 64
+                stock: 64,
+                beyond: false,
             }
         );
         assert_eq!(book.unparsed_rows, 0);
     }
 
     #[test]
-    fn the_tooltip_box_spans_the_tables_and_skips_the_item_names() {
-        let (x, y, w, h) = tooltip_box(&reference_text().plain).unwrap();
+    fn a_word_spanning_both_columns_gives_that_pass_no_values() {
+        let mut text = reference_text();
+        // The inverted pass ran "1:4" into its stock; the plain pass's "184"
+        // has no colon, so the row is unreadable rather than 1:464.
+        text.inverted[4] = line(vec![w("1:464", 175, 84, 100)]);
+        let book = parse(&text).unwrap();
+        assert_eq!(book.available.len(), 2);
+        assert_eq!(book.available[0].ratio, [1.0, 5.0]);
+        assert_eq!(book.unparsed_rows, 1);
+    }
+
+    #[test]
+    fn the_arrow_row_is_the_stock_past_the_list() {
+        let mut text = reference_text();
+        text.inverted
+            .push(line(vec![w("<", 160, 132, 8), w("1:10", 175, 132, 30)]));
+        text.plain.push(line(vec![
+            w("1:10", 175, 132, 30),
+            w("15,120", 250, 132, 40),
+        ]));
+        let book = parse(&text).unwrap();
+        assert_eq!(
+            book.available.last(),
+            Some(&Level {
+                ratio: [1.0, 10.0],
+                stock: 15120,
+                beyond: true,
+            })
+        );
+        assert!(book.available[..3].iter().all(|l| !l.beyond));
+        assert!(book.summary().contains("1:10 ×1, beyond 1:10 ×15120 |"));
+    }
+
+    #[test]
+    fn passes_that_disagree_leave_the_value_unread() {
+        assert_eq!(agreed(Some(1177), Some(1177)), Some(1177));
+        assert_eq!(agreed(Some(684), None), Some(684));
+        assert_eq!(agreed(None, Some(684)), Some(684));
+        assert_eq!(agreed(Some(684), Some(664)), None);
+        let r = |b: f64| Some([1.0, b]);
+        assert_eq!(agreed_ratio(r(27.36), r(27.16)), None);
+        // A lost decimal point is the one disagreement with a known answer.
+        assert_eq!(agreed_ratio(r(27.36), r(2736.0)), r(27.36));
+        assert_eq!(agreed_ratio(r(2736.0), r(27.36)), r(27.36));
+        assert_eq!(agreed_ratio(r(27.36), r(273.0)), None);
+        assert_eq!(
+            agreed_ratio(Some([2.5, 1.0]), Some([250.0, 1.0])),
+            Some([2.5, 1.0])
+        );
+    }
+
+    #[test]
+    fn the_market_ratio_is_not_taken_from_a_table_row() {
+        let mut text = reference_text();
+        // OCR missed both the AVAILABLE heading and the market ratio value:
+        // the first row under the heading ("1: 4") is not the market ratio.
+        text.plain.retain(|l| !l.text.starts_with("AVAILABLE"));
+        text.inverted.retain(|l| l.text != "1:4");
+        assert_eq!(parse(&text).unwrap().market_ratio, None);
+    }
+
+    #[test]
+    fn a_level_off_the_price_order_is_a_misread() {
+        let lv = |b: f64| Level {
+            ratio: [1.0, b],
+            stock: 1,
+            beyond: false,
+        };
+        let rights = |ls: &[Level]| ls.iter().map(|l| l.ratio[1]).collect::<Vec<_>>();
+        // "1 : 27.36" read as 2736 among the competing bids.
+        let competing = vec![lv(27.40), lv(27.38), lv(2736.0), lv(27.36), lv(27.36)];
+        assert_eq!(
+            rights(&in_order(competing, false)),
+            [27.40, 27.38, 27.36, 27.36]
+        );
+        // Either 27.40 or 2.31 is wrong; the order cannot say which.
+        let available = vec![lv(27.40), lv(2.31), lv(27.50), lv(27.60), lv(27.60)];
+        assert_eq!(rights(&in_order(available, true)), [27.50, 27.60, 27.60]);
+        // "2.50 : 1" is a lower price than "1 : 1": in order for bids.
+        let bids = vec![
+            Level {
+                ratio: [1.0, 1.0],
+                ..lv(1.0)
+            },
+            Level {
+                ratio: [2.5, 1.0],
+                ..lv(1.0)
+            },
+        ];
+        assert_eq!(in_order(bids.clone(), false), bids);
+        assert_eq!(in_order(vec![], true), vec![]);
+    }
+
+    /// What the Divine Orb / Chaos Orb tooltip in the user's 2453×1439
+    /// capture shows.
+    fn divine_chaos_truth() -> (Vec<Level>, Vec<Level>) {
+        let lv = |b: f64, stock: u64, beyond: bool| Level {
+            ratio: [1.0, b],
+            stock,
+            beyond,
+        };
+        (
+            vec![
+                lv(27.40, 50, false),
+                lv(27.44, 18, false),
+                lv(27.50, 66, false),
+                lv(27.57, 56, false),
+                lv(27.60, 25, false),
+                lv(27.60, 15_120, true),
+            ],
+            vec![
+                lv(27.40, 2_000, false),
+                lv(27.38, 1_533, false),
+                lv(27.37, 1_177, false),
+                lv(27.36, 903, false),
+                lv(27.36, 684, false),
+                lv(27.36, 1_431_668, true),
+            ],
+        )
+    }
+
+    fn fixture(json: &str) -> Book {
+        parse(&serde_json::from_str(json).unwrap()).expect("headings are visible")
+    }
+
+    #[test]
+    fn a_real_capture_of_the_exchange_panel_reads_exactly() {
+        // OCR output of a 986×540 region around the I Want / I Have boxes
+        // and the tooltip, as `set-region market` would capture it.
+        let book = fixture(include_str!("testdata/divine_chaos_region.json"));
+        let (available, competing) = divine_chaos_truth();
+        assert_eq!(book.available, available);
+        assert_eq!(book.competing, competing);
+        assert_eq!(book.unparsed_rows, 0);
+        assert_eq!(book.market_ratio, None);
+    }
+
+    #[test]
+    fn a_real_full_screen_capture_loses_rows_but_misreads_none() {
+        // The whole 2453×1439 screen, HUD and all: OCR is worse at this size,
+        // and the rows it garbles must be counted, not guessed.
+        let book = fixture(include_str!("testdata/divine_chaos_fullscreen.json"));
+        let (available, competing) = divine_chaos_truth();
+        for (got, truth) in [(&book.available, &available), (&book.competing, &competing)] {
+            for level in got {
+                assert!(truth.contains(level), "misread {level:?}");
+            }
+        }
+        let read = book.available.len() + book.competing.len();
+        assert_eq!(read + book.unparsed_rows as usize, 12);
+        assert!(read >= 9, "read only {read} of 12");
+    }
+
+    #[test]
+    fn the_arrow_is_recognised_however_ocr_reads_it() {
+        for marked in [
+            "< 1: 27.60",
+            ">1:27.36",
+            ") 1: 27.36",
+            "( 1: 27.60",
+            "01: 27.60",
+            "O1:27.60",
+        ] {
+            assert!(has_beyond_mark(marked), "{marked}");
+        }
+        for plain in [
+            "1: 27.60",
+            "1 1: 27.36",
+            "\"1:1",
+            "2.50 : 1",
+            "10 : 1",
+            "0.50 : 1",
+            "01",
+        ] {
+            assert!(!has_beyond_mark(plain), "{plain}");
+        }
+    }
+
+    #[test]
+    fn the_columns_span_the_tables_and_skip_the_item_names() {
+        let c = tooltip_columns(&reference_text().plain).unwrap();
         // MARKET RATIO at y=10, last row bottom at 266, padded by 14.
-        assert_eq!((y, y + h), (-4, 280));
+        assert_eq!((c.y0, c.y1), (-4, 280));
         // Tables span 110..335; "Lesser" (x=10) and "Artificer's" (x=330..)
-        // fall outside or on the edge.
-        assert_eq!((x, x + w), (110, 335));
-        assert_eq!(tooltip_box(&[]), None);
+        // fall outside or on the edge. Ratio ends at 210, Stock starts at 245.
+        assert_eq!((c.x0, c.split, c.x1), (110, 227, 335));
+        assert_eq!(tooltip_columns(&[]), None);
     }
 
     #[test]
@@ -735,6 +1150,7 @@ pub(crate) mod tests {
         assert_eq!(parse_stock("1O"), Some(10));
         assert_eq!(parse_stock("6gg"), None);
         assert_eq!(parse_stock(""), None);
+        assert_eq!(parse_stock("0"), None);
     }
 
     #[test]

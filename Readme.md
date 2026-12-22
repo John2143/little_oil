@@ -343,15 +343,17 @@ additional review of new features: get this one reviewed before using it on a
 live account.
 
 1. `little_oil set-region market` (or Calibrate → *Market order book*): drag a
-   box around the Currency Exchange panel, covering both item names and the
-   space where the Market Ratio tooltip opens.
+   box around the top of the Currency Exchange panel, covering both item
+   names and the space where the Market Ratio tooltip opens (from its
+   "Available Trades" heading down past the last Competing Trades row). Keep
+   it to the panel: OCR of the whole screen loses rows.
 2. Open the **Market** tab and press *Start market watch* (or run
    `little_oil market-watch` in a terminal). The first start downloads the OCR
    models (~12 MB, below).
 3. For each market in `market_watch.markets` the tab says *Open I Want: X / I
-   Have: Y, then hover the Market Ratio*. Do that; holding Alt shows more
-   levels. The region is captured every `interval_ms`. Once the picture has
-   held still for `settle_frames` captures, it is OCR'd and the two tables
+   Have: Y, then hover the Market Ratio*. Do that. The region is captured
+   every `interval_ms`. Once the picture has held still for `settle_frames`
+   captures, it is OCR'd and the two tables
    ("Available Trades", "Competing Trades") are parsed. A reading counts for
    the market only when both item names are visible, so a book that still shows
    the previous market is logged but not credited. After
@@ -361,13 +363,16 @@ live account.
 Readings are appended to `$XDG_CONFIG_HOME/little_oil/market_watch/readings.jsonl`,
 one JSON object per line: `ts_ms`, `market` (`want`/`have`), `verified`,
 `book` (`market_ratio`, `available` and `competing` as `{ratio: [left,
-right], stock}` levels as shown, `unparsed_rows`), `frame` (the saved PNG,
-relative to that directory) and `ocr` (the raw text of both OCR passes). A row
-that could not be read is counted in `unparsed_rows`, never guessed.
+right], stock, beyond}` levels as shown, `unparsed_rows`), `frame` (the saved
+PNG, relative to that directory) and `ocr` (the raw text of both OCR passes).
+The last row of a table, marked `<` or `>` in game, totals the stock past the
+listed levels; it has `beyond: true`. A row that could not be read, or whose
+ratio is out of the table's price order, is counted in `unparsed_rows`, never
+guessed.
 
 `little_oil market-watch read frames/*.png` re-runs OCR and parsing on saved
-frames or your own screenshots, for tuning `ocr_scale` and
-`binarize_threshold`.
+frames or your own screenshots (crop them to the panel first), for tuning
+`ocr_scale`.
 
 **OCR.** [ocrs](https://github.com/robertknight/ocrs), pure Rust, no system
 packages. Its two models are downloaded on first use from the URLs in ocrs'
@@ -375,8 +380,9 @@ packages. Its two models are downloaded on first use from the URLs in ocrs'
 (`%LOCALAPPDATA%\little_oil\ocrs\` on Windows) and checked against pinned
 SHA-256 hashes. If the download fails, save `text-detection.onnx` and
 `text-recognition.onnx` there by hand. Each frame is read twice: the whole
-region as captured (headings and stock), then the tooltip alone, upscaled,
-inverted and thresholded (ratios). The two are merged row by row.
+region as captured (headings, item names, column positions), then the Ratio
+and Stock columns each on their own, upscaled and inverted (the numbers). The
+two are merged row by row.
 
 ## Configuration
 
@@ -401,7 +407,7 @@ with defaults.
 | `hotkeys` | Windows only: action id → accelerator, e.g. `{"empty": "F9"}`; `""` unbinds |
 | `chaos_recipe_settings` | Chaos recipe credentials and tab (see above) |
 | `setup_complete` | Whether the first-run wizard finished (decides the GUI's opening tab) |
-| `market_watch` | `region` (set-region market), `markets` (`[{"want": "Perfect Chaos Orb", "have": "Divine Orb"}, …]`), `interval_ms` (500), `settle_frames` (2), `readings_per_market` (1), `ocr_scale` (2), `binarize_threshold` (140), `save_frames` (true) |
+| `market_watch` | `region` (set-region market), `markets` (`[{"want": "Perfect Chaos Orb", "have": "Divine Orb"}, …]`), `interval_ms` (500), `settle_frames` (2), `readings_per_market` (1), `ocr_scale` (1), `save_frames` (true) |
 
 The retired `platform` key is dropped on load: `"wayland"` and `"windows"`
 become auto-detection, `"x11"` is a hard error naming the config path. A stale
