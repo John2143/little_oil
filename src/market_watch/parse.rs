@@ -245,11 +245,17 @@ fn row_pitch<'a>(
         })
         .filter(|&g| g > tol)
         .collect();
-    if gaps.len() < 3 {
+    if gaps.len() < 2 {
         return None;
     }
     gaps.sort_unstable();
-    Some(gaps[gaps.len() / 2])
+    // With only two gaps (one per thin table), a missed row could double
+    // one of them; the smaller is the row pitch.
+    Some(if gaps.len() == 2 {
+        gaps[0]
+    } else {
+        gaps[gaps.len() / 2]
+    })
 }
 
 /// Which row of its table (0 = first) a row centred at `cy` is: row k sits
@@ -762,24 +768,79 @@ pub(crate) fn mentions(text: &FrameText, name: &str) -> bool {
         return false;
     }
     let budget = (target.len() / 5).max(1);
+    // Item-name qualifiers: "Exalted Orb" must not match "Greater Exalted
+    // Orb", while OCR noise like "dh " before a name is fine.
+    let qualifiers: Vec<Vec<char>> = ["LESSER", "GREATER", "PERFECT"]
+        .iter()
+        .map(|w| w.chars().collect())
+        .collect();
+    let target_has = |word: &[char]| target.windows(word.len()).any(|w| w == word);
     let found_in = |hay: &str| {
-        let l: Vec<char> = letters(hay).chars().collect();
-        // Any window of the line, up to `budget` letters shorter or longer
-        // than the name, within `budget` edits of it.
+        let chars: Vec<char> = hay.chars().collect();
+        // Letters of the haystack, whether each starts and ends a word, and
+        // which word it belongs to.
+        let mut l: Vec<char> = Vec::new();
+        let mut word_start: Vec<bool> = Vec::new();
+        let mut word_end: Vec<bool> = Vec::new();
+        let mut letter_word: Vec<usize> = Vec::new();
+        let mut words: Vec<Vec<char>> = Vec::new();
+        for (i, &c) in chars.iter().enumerate() {
+            if c.is_ascii_alphabetic() {
+                let prev_alpha = i > 0 && chars[i - 1].is_ascii_alphabetic();
+                let next_alpha = i + 1 < chars.len() && chars[i + 1].is_ascii_alphabetic();
+                let upper = c.to_ascii_uppercase();
+                if !prev_alpha {
+                    words.push(Vec::new());
+                }
+                words.last_mut().expect("a word was started").push(upper);
+                l.push(upper);
+                word_start.push(!prev_alpha);
+                word_end.push(!next_alpha);
+                letter_word.push(words.len() - 1);
+            }
+        }
+        let not_part_of_longer_name = |start: usize, n: usize| {
+            let first = letter_word[start];
+            let last = letter_word[start + n - 1];
+            let qualifier = |w: &[char]| {
+                qualifiers
+                    .iter()
+                    .any(|q| levenshtein_chars(w, q) <= 1 && !target_has(q))
+            };
+            let before = first
+                .checked_sub(1)
+                .map(|i| &words[i])
+                .is_some_and(|w| qualifier(w));
+            let after = words.get(last + 1).is_some_and(|w| {
+                qualifier(w) || (w.as_slice() == ['O', 'F'] && !target_has(&['O', 'F']))
+            });
+            !before && !after
+        };
+        // Any window of the line starting and ending on word boundaries, up
+        // to `budget` letters shorter or longer than the name, within
+        // `budget` edits of it.
         (target.len().saturating_sub(budget)..=target.len() + budget)
             .filter(|&n| n > 0 && n <= l.len())
             .any(|n| {
-                l.windows(n)
-                    .any(|win| levenshtein_chars(win, &target) <= budget)
+                (0..=l.len() - n).any(|start| {
+                    word_start[start]
+                        && word_end[start + n - 1]
+                        && not_part_of_longer_name(start, n)
+                        && levenshtein_chars(&l[start..start + n], &target) <= budget
+                })
             })
     };
     text.passes().into_iter().any(|lines| {
         lines.iter().any(|a| {
             found_in(&a.text)
-                || lines
-                    .iter()
-                    .filter(|b| wraps_into(a, b))
-                    .any(|b| found_in(&format!("{} {}", a.text, b.text)))
+                || lines.iter().filter(|b| wraps_into(a, b)).any(|b| {
+                    let joined = format!("{} {}", a.text, b.text);
+                    found_in(&joined)
+                        || lines
+                            .iter()
+                            .filter(|c| wraps_into(b, c))
+                            .any(|c| found_in(&format!("{} {}", joined, c.text)))
+                })
         })
     })
 }
@@ -1537,5 +1598,152 @@ pub(crate) mod tests {
         assert!(!mentions(&text, "Divine Orb"));
         assert!(!mentions(&text, "Perfect Chaos Orb"));
         assert!(!mentions(&text, ""));
+    }
+
+    #[test]
+    fn real_captures_verify_both_item_names() {
+        let cases: [(&str, &str, &str); 6] = [
+            (
+                include_str!("testdata/divine_chaos_region.json"),
+                "Divine Orb",
+                "Chaos Orb",
+            ),
+            (
+                include_str!("testdata/greater_chaos_exalted_region.json"),
+                "Exalted Orb",
+                "Greater Chaos Orb",
+            ),
+            (
+                include_str!("testdata/perfect_augmentation_exalted_region.json"),
+                "Perfect Orb of Augmentation",
+                "Exalted Orb",
+            ),
+            (
+                include_str!("testdata/video_exalted_greater_exalted_region.json"),
+                "Exalted Orb",
+                "Greater Exalted Orb",
+            ),
+            (
+                include_str!("testdata/video_chaos_greater_exalted_region.json"),
+                "Greater Exalted Orb",
+                "Chaos Orb",
+            ),
+            (
+                include_str!("testdata/perfect_transmutation_exalted_region.json"),
+                "Perfect Orb of Transmutation",
+                "Exalted Orb",
+            ),
+        ];
+        for (json, want, have) in cases {
+            let text: FrameText = serde_json::from_str(json).unwrap();
+            assert!(mentions(&text, want), "{want} not found");
+            assert!(mentions(&text, have), "{have} not found");
+        }
+    }
+
+    #[test]
+    fn item_names_do_not_match_inside_longer_names() {
+        // A longer item must not credit the market of a shorter name it
+        // contains, e.g. Perfect Chaos Orb vs Chaos Orb.
+        let text = FrameText {
+            plain: vec![line(vec![
+                w("Perfect", 10, 50, 50),
+                w("Chaos", 64, 50, 40),
+                w("Orb", 108, 50, 30),
+            ])],
+            inverted: vec![],
+        };
+        assert!(mentions(&text, "Perfect Chaos Orb"));
+        assert!(!mentions(&text, "Chaos Orb"));
+        let text = FrameText {
+            plain: vec![line(vec![
+                w("Greater", 10, 50, 50),
+                w("Exalted", 64, 50, 50),
+                w("Orb", 118, 50, 30),
+            ])],
+            inverted: vec![],
+        };
+        assert!(mentions(&text, "Greater Exalted Orb"));
+        assert!(!mentions(&text, "Exalted Orb"));
+    }
+
+    #[test]
+    fn item_names_wrapping_onto_three_lines_match() {
+        let text = FrameText {
+            plain: vec![
+                line(vec![w("Perfect", 10, 50, 50)]),
+                line(vec![w("Jeweller's", 10, 64, 60)]),
+                line(vec![w("Orb", 10, 78, 30)]),
+            ],
+            inverted: vec![],
+        };
+        assert!(mentions(&text, "Perfect Jeweller's Orb"));
+        assert!(!mentions(&text, "Perfect Chaos Orb"));
+    }
+
+    #[test]
+    fn a_thin_market_reads_fewer_levels_and_its_arrow_row() {
+        // One price level per table, each followed by its past-the-list row
+        // at a position other than row 5, with only two row gaps in total.
+        let text = FrameText {
+            plain: vec![
+                line(vec![w("AVAILABLE", 160, 50, 80), w("TRADES", 245, 50, 60)]),
+                line(vec![w("Ratio", 170, 68, 40), w("Stock", 245, 68, 45)]),
+                line(vec![w("1:10", 175, 84, 30), w("500", 250, 84, 25)]),
+                line(vec![
+                    w("<", 162, 100, 10),
+                    w("1:15", 175, 100, 30),
+                    w("1,200", 250, 100, 40),
+                ]),
+                line(vec![
+                    w("COMPETING", 155, 170, 90),
+                    w("TRADES", 250, 170, 60),
+                ]),
+                line(vec![w("Ratio", 170, 188, 40), w("Stock", 245, 188, 45)]),
+                line(vec![w("2:1", 178, 204, 24), w("40", 255, 204, 18)]),
+                line(vec![
+                    w(">", 162, 220, 10),
+                    w("4:1", 178, 220, 24),
+                    w("900", 255, 220, 28),
+                ]),
+            ],
+            inverted: vec![],
+        };
+        let book = parse(&text).expect("headings are visible");
+        assert_eq!(
+            book.available,
+            vec![
+                Level {
+                    ratio: [1.0, 10.0],
+                    stock: 500,
+                    beyond: false,
+                    row: Some(0)
+                },
+                Level {
+                    ratio: [1.0, 15.0],
+                    stock: 1200,
+                    beyond: true,
+                    row: Some(1)
+                },
+            ]
+        );
+        assert_eq!(
+            book.competing,
+            vec![
+                Level {
+                    ratio: [2.0, 1.0],
+                    stock: 40,
+                    beyond: false,
+                    row: Some(0)
+                },
+                Level {
+                    ratio: [4.0, 1.0],
+                    stock: 900,
+                    beyond: true,
+                    row: Some(1)
+                },
+            ]
+        );
+        assert_eq!(book.unparsed_rows, 0);
     }
 }

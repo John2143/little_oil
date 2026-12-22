@@ -367,8 +367,9 @@ right], stock, beyond, row}` levels as shown, `unparsed_rows`), `frame` (the
 saved PNG, relative to that directory) and `ocr` (the raw text of both OCR
 passes). The tooltip lists five price levels per table, then a row marked `<`
 or `>` that totals the stock past them; it has `beyond: true`. `row` is the
-level's position in its table (0 = best price, 5 = the beyond row), or null
-when OCR missed the column headings. A row that could not be read, or whose
+level's position in its table (0 = best price, 5 = the beyond row in a full
+table), or null when OCR missed the column headings or saw too few rows to
+measure the table. A row that could not be read, or whose
 ratio is out of the table's price order, is counted in `unparsed_rows`, never
 guessed, so a table without a `row: 0` level has lost its best price.
 
