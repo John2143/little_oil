@@ -1,15 +1,18 @@
 # little_oil
 
 Path of Exile automation: calibrated clicking, item copying, rolling, inventory
-emptying, quad-tab sorting and copying, map clicking and the chaos recipe.
+emptying, quad-tab sorting and copying, map clicking and the chaos recipe, plus
+[market watch](#market-watch), which reads PoE2 currency-exchange order books
+off the screen.
 
 Every feature is reachable three ways:
 
-- **GUI** — `little_oil gui`. A six-tab egui panel: **Actions** (one button per
+- **GUI** — `little_oil gui`. A seven-tab egui panel: **Actions** (one button per
   macro), **Setup** (guided first run), **Calibrate** (drag-select regions and
   grids, right-click the preview for a whole window/monitor), **Inventory**
-  (overlay preview), **Health** (the same checks as `doctor`) and **Settings**
-  (delays, focus clicks, pointer scale, config path, keybinds/hotkeys).
+  (overlay preview), **Health** (the same checks as `doctor`), **Market**
+  (market watch) and **Settings** (delays, focus clicks, pointer scale, config
+  path, keybinds/hotkeys).
 - **CLI** — `little_oil <action>`. One command per action, meant for binding in
   a window manager or scripting. `little_oil keybinds` prints a ready-to-paste
   snippet for the desktop it detects.
@@ -256,8 +259,10 @@ Usage: little_oil [COMMAND]
   calibrate-map           Calibrate the 12x7 map tab grid
   calibrate-point <NAME>  Pick and save one named clickable point
   calibrate-currency      Calibrate the ten currency slots
-  set-region <inventory|stash|window|map>   Pick and save a screen region
+  set-region <inventory|stash|window|map|market>   Pick and save a screen region
   keybinds                Print ready-to-paste keybind snippets
+  market-watch            Prompt for each market and read its order book
+  market-watch read <PNG>...   OCR saved frames/screenshots, print the books
   empty                   Ctrl+click every occupied slot, up to 3 verify passes
   emptyr                  Same as empty, but right-click every occupied slot
   reset_inv               Re-sample the 60 empty-slot probe colors
@@ -327,6 +332,61 @@ one item per recipe slot and clicks them:
 
 `tab_index` pins the tab when you have duplicate names.
 
+## Market watch
+
+Reads PoE2 Currency Exchange order books off the screen. It only captures and
+reads the screen: it never moves the pointer, clicks or presses keys.
+
+Continuous screen reading goes beyond GGG's published overlay rule (one screen
+read per manual key press). little_oil has a GGG exception, which asks for an
+additional review of new features: get this one reviewed before using it on a
+live account.
+
+1. `little_oil set-region market` (or Calibrate → *Market order book*): drag a
+   box around the top of the Currency Exchange panel, covering both item
+   names and the space where the Market Ratio tooltip opens (from its
+   "Available Trades" heading down past the last Competing Trades row). Keep
+   it to the panel: OCR of the whole screen loses rows.
+2. Open the **Market** tab and press *Start market watch* (or run
+   `little_oil market-watch` in a terminal). The first start downloads the OCR
+   models (~12 MB, below).
+3. For each market in `market_watch.markets` the tab says *Open I Want: X / I
+   Have: Y, then hover the Market Ratio*. Do that. The region is captured
+   every `interval_ms`. Once the picture has held still for `settle_frames`
+   captures, it is OCR'd and the two tables
+   ("Available Trades", "Competing Trades") are parsed. A reading counts for
+   the market only when both item names are visible, so a book that still shows
+   the previous market is logged but not credited. After
+   `readings_per_market` credited readings the next market is prompted.
+   *Skip market* and *Stop* do what they say.
+
+Readings are appended to `$XDG_CONFIG_HOME/little_oil/market_watch/readings.jsonl`,
+one JSON object per line: `ts_ms`, `market` (`want`/`have`), `verified`,
+`book` (`market_ratio`, `available` and `competing` as `{ratio: [left,
+right], stock, beyond, row}` levels as shown, `unparsed_rows`), `frame` (the
+saved PNG, relative to that directory) and `ocr` (the raw text of both OCR
+passes). The tooltip lists five price levels per table, then a row marked `<`
+or `>` that totals the stock past them; it has `beyond: true`. `row` is the
+level's position in its table (0 = best price, 5 = the beyond row in a full
+table), or null when OCR missed the column headings or saw too few rows to
+measure the table. A row that could not be read, or whose
+ratio is out of the table's price order, is counted in `unparsed_rows`, never
+guessed, so a table without a `row: 0` level has lost its best price.
+
+`little_oil market-watch read frames/*.png` re-runs OCR and parsing on saved
+frames or your own screenshots (crop them to the panel first), for tuning
+`ocr_scale`.
+
+**OCR.** [ocrs](https://github.com/robertknight/ocrs), pure Rust, no system
+packages. Its two models are downloaded on first use from the URLs in ocrs'
+`examples/download-models.sh` into `$XDG_CACHE_HOME/little_oil/ocrs/`
+(`%LOCALAPPDATA%\little_oil\ocrs\` on Windows) and checked against pinned
+SHA-256 hashes. If the download fails, save `text-detection.onnx` and
+`text-recognition.onnx` there by hand. Each frame is read twice: the whole
+region as captured (headings, item names, column positions), then the Ratio
+and Stock columns each on their own, upscaled and inverted (the numbers). The
+two are merged row by row.
+
 ## Configuration
 
 `little_oil config` prints the active settings. The file lives at
@@ -350,6 +410,7 @@ with defaults.
 | `hotkeys` | Windows only: action id → accelerator, e.g. `{"empty": "F9"}`; `""` unbinds |
 | `chaos_recipe_settings` | Chaos recipe credentials and tab (see above) |
 | `setup_complete` | Whether the first-run wizard finished (decides the GUI's opening tab) |
+| `market_watch` | `region` (set-region market), `markets` (`[{"want": "Perfect Chaos Orb", "have": "Divine Orb"}, …]`), `interval_ms` (500), `settle_frames` (2), `readings_per_market` (1), `ocr_scale` (1), `save_frames` (true) |
 
 The retired `platform` key is dropped on load: `"wayland"` and `"windows"`
 become auto-detection, `"x11"` is a hard error naming the config path. A stale
@@ -382,6 +443,8 @@ src/platform/      Backend trait and per-desktop implementations
 src/auto_roll.rs   auto-roll files
 src/chaos_recipe.rs trade-API recipe collection
 src/item.rs        tooltip parser
+src/market_watch/  market watch: capture loop and log (mod.rs), OCR (ocr.rs),
+                   order-book parser (parse.rs)
 src/stash_grid.rs  quad/map grid geometry
 src/test_support.rs FakeBackend + synthetic frames (test builds only)
 examples/fake_poe.rs synthetic "Path of Exile" window for integration tests

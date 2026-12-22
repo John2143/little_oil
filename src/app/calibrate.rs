@@ -289,7 +289,12 @@ impl App {
             "stash" => "Select the STASH grid region (top-left slot to bottom-right slot)",
             "window" => "Select the GAME WINDOW (drag around the entire PoE window)",
             "map" => "Select the MAP grid region (the 12x7 map window, not the sub-tab row)",
-            other => bail!("unknown region '{other}' — use inventory, stash, window or map"),
+            "market" => {
+                "Select the MARKET region: the Currency Exchange panel with both item names and the hovered Market Ratio tooltip"
+            }
+            other => {
+                bail!("unknown region '{other}' — use inventory, stash, window, map or market")
+            }
         };
         let region = crate::gui::run_region_picker(self, name, prompt)?;
         {
@@ -299,6 +304,7 @@ impl App {
                 "stash" => settings.stash_region = Some(region),
                 "window" => settings.game_window_region = Some(region),
                 "map" => settings.map_region = Some(region),
+                "market" => settings.market_watch.region = Some(region),
                 _ => unreachable!("region name validated above"),
             }
         }

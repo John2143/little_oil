@@ -14,6 +14,8 @@
 //!   region (game/inventory/stash/map), re-sample inventory colors.
 //! * **Inventory** — capture + live occupied-slot overlay.
 //! * **Health** — checkhealth-style diagnostics (also `little_oil doctor`).
+//! * **Market** — market watch: prompts for each currency-exchange market and
+//!   reads its order book off the screen (see [`crate::market_watch`]).
 //! * **Settings** — edit region numbers, pointer scale, focus clicks.
 
 use crate::actions::{ACTIONS, Action};
@@ -36,6 +38,7 @@ enum RegionTarget {
     Inventory,
     Stash,
     Map,
+    Market,
 }
 
 impl RegionTarget {
@@ -45,8 +48,16 @@ impl RegionTarget {
             RegionTarget::Inventory => "Inventory grid",
             RegionTarget::Stash => "Stash grid",
             RegionTarget::Map => "Map grid",
+            RegionTarget::Market => "Market order book",
         }
     }
+}
+
+/// A running (or finished) market watch, shared with its worker thread.
+struct WatchHandle {
+    ctl: Arc<crate::market_watch::Control>,
+    status: Arc<Mutex<crate::market_watch::Status>>,
+    running: Arc<AtomicBool>,
 }
 
 /// Shared state between the UI thread and background action threads.
@@ -220,6 +231,7 @@ struct LittleOilGui {
     setup: SetupState,
     health_checks: Option<Vec<crate::health::Check>>,
     last_tab: &'static str,
+    watch: Option<WatchHandle>,
 
     // Windows-only: system tray + global hotkeys. Kept here (the event-loop
     // thread) because both are !Send/!Sync on Windows.
@@ -281,6 +293,7 @@ impl LittleOilGui {
             },
             health_checks: None,
             last_tab: tab,
+            watch: None,
             #[cfg(target_os = "windows")]
             tray: None,
             #[cfg(target_os = "windows")]
@@ -368,6 +381,7 @@ impl LittleOilGui {
                 RegionTarget::Inventory => s.inv_region = Some(region),
                 RegionTarget::Stash => s.stash_region = Some(region),
                 RegionTarget::Map => s.map_region = Some(region),
+                RegionTarget::Market => s.market_watch.region = Some(region),
             }
         }
         match self.app.save_settings() {
@@ -431,6 +445,136 @@ impl LittleOilGui {
             });
     }
 
+    /// Start the market watch on a worker thread. Shares the action runner's
+    /// busy flag so no macro runs while the screen is being read.
+    fn start_watch(&mut self) {
+        if self.runner.busy.swap(true, Ordering::AcqRel) {
+            self.push("market watch: already busy — wait for the current action");
+            return;
+        }
+        let handle = WatchHandle {
+            ctl: Arc::new(crate::market_watch::Control::default()),
+            status: Arc::new(Mutex::new(crate::market_watch::Status {
+                note: Some("Loading OCR models (the first run downloads ~12 MB)…".into()),
+                ..Default::default()
+            })),
+            running: Arc::new(AtomicBool::new(true)),
+        };
+        let (ctl, status, running) = (
+            Arc::clone(&handle.ctl),
+            Arc::clone(&handle.status),
+            Arc::clone(&handle.running),
+        );
+        self.watch = Some(handle);
+        self.push("▶ market watch…");
+        let runner = self.runner.clone();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let cfg = runner.app.settings.read().market_watch.clone();
+                let reader = crate::market_watch::ocr::OcrReader::load(cfg.ocr_scale)?;
+                let out_dir = crate::market_watch::output_dir()?;
+                let ctx = runner.ctx.clone();
+                crate::market_watch::run(&runner.app, &reader, &out_dir, &ctl, &status, &|| {
+                    ctx.request_repaint()
+                })
+            })();
+            match result {
+                Ok(()) => runner.push("✓ market watch stopped"),
+                Err(e) => {
+                    status.lock().note = Some(format!("{e:#}"));
+                    runner.push(format!("✗ market watch failed: {e:#}"));
+                }
+            }
+            running.store(false, Ordering::Release);
+            runner.busy.store(false, Ordering::Release);
+            runner.ctx.request_repaint();
+        });
+    }
+
+    fn ui_market(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Market watch");
+        ui.label(
+            "Reads the Currency Exchange \"Market Ratio\" tooltip off the screen. \
+             It never moves the mouse, clicks or presses keys.",
+        );
+        ui.add_space(6.0);
+
+        let cfg = self.app.settings.read().market_watch.clone();
+        match cfg.region {
+            Some(r) => ui.label(format!(
+                "Region: {}x{} at ({}, {})",
+                r.width, r.height, r.x, r.y
+            )),
+            None => ui.colored_label(
+                egui::Color32::from_rgb(220, 160, 60),
+                "Region not set: Calibrate tab → \"Market order book\", or run little_oil set-region market",
+            ),
+        };
+
+        let running = self
+            .watch
+            .as_ref()
+            .is_some_and(|w| w.running.load(Ordering::Acquire));
+        let status = self.watch.as_ref().map(|w| w.status.lock().clone());
+        ui.add_space(6.0);
+        if running {
+            let s = status.clone().unwrap_or_default();
+            if let Some(m) = &s.market {
+                ui.label(format!("Market {} of {}", s.index + 1, s.total));
+                ui.label(egui::RichText::new(m.prompt()).heading().strong());
+            }
+            ui.label(format!(
+                "Readings here: {} / {} · total: {} · captures: {}",
+                s.readings_here, cfg.readings_per_market, s.readings_total, s.captures
+            ));
+            ui.horizontal(|ui| {
+                if let Some(w) = &self.watch {
+                    if ui.button("Skip market").clicked() {
+                        w.ctl.skip.store(true, Ordering::Release);
+                    }
+                    if ui.button("Stop").clicked() {
+                        w.ctl.stop.store(true, Ordering::Release);
+                    }
+                }
+            });
+        } else {
+            let busy = self.runner.busy.load(Ordering::Acquire);
+            if ui
+                .add_enabled(
+                    cfg.region.is_some() && !busy,
+                    egui::Button::new("Start market watch"),
+                )
+                .clicked()
+            {
+                self.start_watch();
+            }
+            ui.label(format!(
+                "{} markets (edit market_watch.markets in the config):",
+                cfg.markets.len()
+            ));
+            for m in &cfg.markets {
+                ui.monospace(format!("  {} ← {}", m.want, m.have));
+            }
+        }
+        if let Some(s) = &status {
+            if let Some(last) = &s.last {
+                ui.add_space(6.0);
+                ui.label("Last book:");
+                ui.monospace(last);
+            }
+            if let Some(note) = &s.note {
+                ui.colored_label(egui::Color32::from_rgb(220, 160, 60), note);
+            }
+            if s.done {
+                ui.label(format!("Finished: {} readings logged.", s.readings_total));
+            }
+        }
+        if let Ok(dir) = crate::market_watch::output_dir() {
+            ui.add_space(6.0);
+            ui.weak(format!("Log: {}", dir.join("readings.jsonl").display()));
+        }
+    }
+
     fn ui_calibrate(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.heading("Calibrate");
         ui.horizontal(|ui| {
@@ -464,6 +608,11 @@ impl LittleOilGui {
                         &mut self.region_target,
                         RegionTarget::Map,
                         RegionTarget::Map.label(),
+                    );
+                    ui.selectable_value(
+                        &mut self.region_target,
+                        RegionTarget::Market,
+                        RegionTarget::Market.label(),
                     );
                 });
             combo
@@ -1284,6 +1433,10 @@ impl eframe::App for LittleOilGui {
                         "Health",
                         "Diagnose why something isn't working (checkhealth-style)",
                     ),
+                    (
+                        "Market",
+                        "Read currency-exchange order books off the screen",
+                    ),
                     ("Settings", "Tune behavior and find the config file"),
                 ] {
                     ui.selectable_value(&mut self.tab, tab, tab)
@@ -1299,6 +1452,7 @@ impl eframe::App for LittleOilGui {
             "Calibrate" => self.ui_calibrate(ui, &ctx),
             "Inventory" => self.ui_inventory(ui, &ctx),
             "Health" => self.ui_health(ui),
+            "Market" => self.ui_market(ui),
             _ => self.ui_settings(ui),
         });
     }

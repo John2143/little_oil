@@ -36,6 +36,10 @@
 //! The file is only re-applied when its contents change, so items removed by a
 //! click stay removed until the test rewrites it.
 //!
+//! With `FAKE_POE_MARKET=1` the window instead paints a synthetic currency
+//! exchange tooltip (Divine Orb / Chaos Orb and both order-book tables) at
+//! (40, 40), 1000×620, for the market-watch integration test.
+//!
 //! The window is undecorated and asks to be placed at the top-left corner, so
 //! the inventory panel is at a fixed offset of the client area on every
 //! platform; the tests still read the real window geometry from the compositor
@@ -63,9 +67,15 @@ const ITEM_INSET: f32 = 8.0;
 const EMPTY_SLOT: egui::Color32 = egui::Color32::from_rgb(40, 40, 40);
 const ITEM: egui::Color32 = egui::Color32::from_rgb(200, 120, 40);
 const BACKGROUND: egui::Color32 = egui::Color32::from_rgb(12, 12, 12);
+/// Market mode (`FAKE_POE_MARKET=1`): the tooltip panel inside the window.
+const MARKET_OFFSET: (f32, f32) = (40.0, 40.0);
+const MARKET_SIZE: (f32, f32) = (1000.0, 620.0);
+const MARKET_BG: egui::Color32 = egui::Color32::from_rgb(40, 32, 25);
+const MARKET_TEXT: egui::Color32 = egui::Color32::from_rgb(230, 215, 180);
 
 fn main() -> eframe::Result {
     let items_path = std::env::var("FAKE_POE_ITEMS").unwrap_or_else(|_| "fake_poe_items".into());
+    let market = std::env::var("FAKE_POE_MARKET").is_ok_and(|v| v != "0");
     let options = eframe::NativeOptions {
         // Undecorated and pinned to the top-left corner so the Windows test can
         // use fixed screen coordinates (with no title bar the outer window and
@@ -82,7 +92,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Path of Exile",
         options,
-        Box::new(move |_cc| Ok(Box::new(FakePoe::new(items_path)))),
+        Box::new(move |_cc| Ok(Box::new(FakePoe::new(items_path, market)))),
     )
 }
 
@@ -123,6 +133,7 @@ fn cell_at(pos: egui::Pos2) -> Option<(usize, usize)> {
 struct FakePoe {
     items_path: String,
     items: Vec<(usize, usize)>,
+    market: bool,
     /// Verbatim control-file contents last applied. A click removes items
     /// permanently, so the file is only re-applied when it actually changes —
     /// otherwise the poll would undo the click on the next frame.
@@ -132,10 +143,11 @@ struct FakePoe {
 }
 
 impl FakePoe {
-    fn new(items_path: String) -> Self {
+    fn new(items_path: String, market: bool) -> Self {
         Self {
             items_path,
             items: Vec::new(),
+            market,
             last_control: String::new(),
             ready: false,
             ctrl: false,
@@ -211,7 +223,64 @@ impl FakePoe {
         }
     }
 
+    fn paint_market(&self, ui: &egui::Ui) {
+        let painter = ui.painter();
+        painter.rect_filled(ui.max_rect(), 0.0, BACKGROUND);
+        let origin = egui::pos2(MARKET_OFFSET.0, MARKET_OFFSET.1);
+        let panel = egui::Rect::from_min_size(origin, egui::vec2(MARKET_SIZE.0, MARKET_SIZE.1));
+        painter.rect_filled(panel, 0.0, MARKET_BG);
+        let text = |x: f32, y: f32, s: &str| {
+            painter.text(
+                origin + egui::vec2(x, y),
+                egui::Align2::LEFT_CENTER,
+                s,
+                egui::FontId::proportional(20.0),
+                MARKET_TEXT,
+            );
+        };
+        text(70.0, 30.0, "I WANT");
+        text(70.0, 62.0, "Divine Orb");
+        text(620.0, 30.0, "I HAVE");
+        text(620.0, 62.0, "Chaos Orb");
+        text(320.0, 120.0, "AVAILABLE TRADES");
+        text(330.0, 152.0, "Ratio");
+        text(500.0, 152.0, "Stock");
+        let available = [
+            ("1 : 27.40", "50"),
+            ("1 : 27.44", "18"),
+            ("1 : 27.50", "66"),
+            ("1 : 27.57", "56"),
+            ("1 : 27.60", "25"),
+            ("< 1 : 27.60", "15,120"),
+        ];
+        for (i, (ratio, stock)) in available.iter().enumerate() {
+            let y = 190.0 + i as f32 * 28.0;
+            text(320.0, y, ratio);
+            text(500.0, y, stock);
+        }
+        text(320.0, 400.0, "COMPETING TRADES");
+        text(330.0, 432.0, "Ratio");
+        text(500.0, 432.0, "Stock");
+        let competing = [
+            ("1 : 27.40", "2,000"),
+            ("1 : 27.38", "1,533"),
+            ("1 : 27.37", "1,177"),
+            ("1 : 27.36", "903"),
+            ("1 : 27.36", "684"),
+            ("> 1 : 27.36", "1,431,668"),
+        ];
+        for (i, (ratio, stock)) in competing.iter().enumerate() {
+            let y = 470.0 + i as f32 * 28.0;
+            text(320.0, y, ratio);
+            text(500.0, y, stock);
+        }
+    }
+
     fn paint(&self, ui: &egui::Ui) {
+        if self.market {
+            self.paint_market(ui);
+            return;
+        }
         let painter = ui.painter();
         painter.rect_filled(ui.max_rect(), 0.0, BACKGROUND);
         let origin = egui::pos2(INV_OFFSET.0, INV_OFFSET.1);

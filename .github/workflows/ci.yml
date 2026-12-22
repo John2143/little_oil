@@ -82,6 +82,11 @@ jobs:
         run: bash tests/integration/run_sway.sh
         env:
           RUST_LOG: warn
+      - name: Headless sway market-watch test
+        if: steps.uinput.outputs.ready == '1'
+        run: bash tests/integration/run_market_watch.sh
+        env:
+          RUST_LOG: warn
 
   # No niri integration job: niri has no user-facing headless mode. Its
   # src/backend/headless.rs is only reached by niri's own test fixture

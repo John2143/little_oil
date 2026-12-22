@@ -21,6 +21,7 @@ mod gui;
 mod health;
 pub mod item;
 mod keybinds;
+mod market_watch;
 mod platform;
 mod screenshot;
 mod stash_grid;
@@ -89,6 +90,9 @@ pub struct Settings {
     /// decides which tab the GUI opens on. Old configs load as false via serde.
     #[serde(default)]
     setup_complete: bool,
+    /// Market watch: capture region, markets to read, OCR tuning.
+    #[serde(default)]
+    pub(crate) market_watch: market_watch::MarketWatchSettings,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +152,7 @@ fn default_settings() -> Settings {
         points: None,
         hotkeys: None,
         setup_complete: false,
+        market_watch: market_watch::MarketWatchSettings::default(),
     }
 }
 

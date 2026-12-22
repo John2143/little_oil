@@ -93,6 +93,21 @@ enum Cmd {
     },
     /// Print ready-to-paste keybind snippets for the current desktop
     Keybinds,
+    /// Read currency-exchange order books off the screen (screen reading only)
+    MarketWatch {
+        #[command(subcommand)]
+        mode: Option<MarketWatchMode>,
+    },
+}
+
+#[derive(Subcommand)]
+enum MarketWatchMode {
+    /// OCR saved frames or screenshots and print the parsed order books
+    Read {
+        /// PNG/JPEG files
+        #[arg(required = true)]
+        files: Vec<std::path::PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -124,6 +139,7 @@ enum RegionName {
     Stash,
     Window,
     Map,
+    Market,
 }
 
 impl RegionName {
@@ -133,6 +149,7 @@ impl RegionName {
             RegionName::Stash => "stash",
             RegionName::Window => "window",
             RegionName::Map => "map",
+            RegionName::Market => "market",
         }
     }
 }
@@ -156,6 +173,7 @@ const EXPLICIT_IDS: &[&str] = &[
     "calibrate-currency",
     "set-region",
     "keybinds",
+    "market-watch",
 ];
 
 /// The full clap command: the explicit subcommands plus a zero-argument
@@ -271,6 +289,17 @@ pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
                 .expect("clap validates the region name");
             app.set_region(region.as_str())
         }
+        "market-watch" => match sub.subcommand() {
+            Some(("read", read)) => {
+                let files: Vec<std::path::PathBuf> = read
+                    .get_many::<std::path::PathBuf>("files")
+                    .expect("clap requires at least one file")
+                    .cloned()
+                    .collect();
+                crate::market_watch::read_files(&app, &files)
+            }
+            _ => crate::market_watch::run_cli(&app),
+        },
         "keybinds" => {
             let desktop = app.desktop();
             println!("# {}", crate::keybinds::instructions(desktop));
