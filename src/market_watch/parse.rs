@@ -165,7 +165,9 @@ pub(crate) fn parse(text: &FrameText) -> Option<Book> {
         let (Some(section), Some((plain, inverted))) = (section, raw) else {
             continue;
         };
-        for (p, i) in pair_rows(plain, inverted, tol) {
+        let pairs = pair_rows(plain, inverted, tol);
+        let last = pairs.len().saturating_sub(1);
+        for (n, (p, i)) in pairs.into_iter().enumerate() {
             // A word spanning both columns ("1:27.4050") cannot be split
             // safely, so that pass gives the row no values.
             let readable = |r: &&RawRow| !r.merged;
@@ -185,7 +187,10 @@ pub(crate) fn parse(text: &FrameText) -> Option<Book> {
                 (Some(ratio), Some(stock)) => levels.push(Level {
                     ratio,
                     stock,
-                    beyond: seen().any(|r| r.beyond_mark) || row == Some(BEYOND_ROW),
+                    // Its position marks the past-the-list row; an arrow OCR
+                    // saw elsewhere is noise unless the row ends the table
+                    // (a table with fewer levels, should the game show one).
+                    beyond: row == Some(BEYOND_ROW) || (seen().any(|r| r.beyond_mark) && n == last),
                     row: row.and_then(|r| u32::try_from(r).ok()),
                 }),
                 // Stray glyphs from the background (a lone "T" or "1") are not
@@ -201,7 +206,7 @@ pub(crate) fn parse(text: &FrameText) -> Option<Book> {
             }
         }
         let read = levels.len();
-        *levels = in_order(std::mem::take(levels), ascending);
+        *levels = in_order(without_lost_points(std::mem::take(levels)), ascending);
         book.unparsed_rows += (read - levels.len()) as u32;
     }
 
@@ -278,6 +283,31 @@ fn agreed_ratio(a: Option<[f64; 2]>, b: Option<[f64; 2]>) -> Option<[f64; 2]> {
         (Some(x), Some(y)) if sides_match(y, x) => Some(y),
         (a, b) => agreed(a, b),
     }
+}
+
+/// `levels` without those whose price sits a hundred times off the table's
+/// median because both passes lost a decimal point (`58.33` read as `5833`):
+/// a whole number of three or more digits that, divided by 100, lands within
+/// a factor of two of the median while the number as read is twenty times
+/// off it. [`in_order`] misses these when they fall at the end of a table.
+fn without_lost_points(levels: Vec<Level>) -> Vec<Level> {
+    let price = |r: [f64; 2]| r[1] / r[0];
+    let mut prices: Vec<f64> = levels.iter().map(|l| price(l.ratio)).collect();
+    if prices.len() < 3 {
+        return levels;
+    }
+    prices.sort_by(f64::total_cmp);
+    let median = prices[prices.len() / 2];
+    let near = |p: f64, f: f64| p / median < f && median / p < f;
+    let lost_point = |l: &Level| {
+        (0..2).any(|side| {
+            let v = l.ratio[side];
+            let mut fixed = l.ratio;
+            fixed[side] = v / 100.0;
+            v >= 100.0 && v.fract() == 0.0 && !near(price(l.ratio), 20.0) && near(price(fixed), 2.0)
+        })
+    };
+    levels.into_iter().filter(|l| !lost_point(l)).collect()
 }
 
 /// The levels on every longest run, in table order, whose price (right side
@@ -1130,11 +1160,21 @@ pub(crate) mod tests {
     /// What a tooltip shows: five `1 : price` levels and the past-the-list
     /// row (at the fifth level's price) for each table.
     fn truth(available: [(f64, u64); 6], competing: [(f64, u64); 6]) -> (Vec<Level>, Vec<Level>) {
+        truth_as(|b| [1.0, b], available, competing)
+    }
+
+    /// [`truth`] with each table's numbers placed by `ratio` (`|a| [a, 1.0]`
+    /// for `7.75 : 1` tables).
+    fn truth_as(
+        ratio: fn(f64) -> [f64; 2],
+        available: [(f64, u64); 6],
+        competing: [(f64, u64); 6],
+    ) -> (Vec<Level>, Vec<Level>) {
         let table = |rows: [(f64, u64); 6]| {
             rows.iter()
                 .enumerate()
                 .map(|(i, &(b, stock))| Level {
-                    ratio: [1.0, b],
+                    ratio: ratio(b),
                     stock,
                     beyond: i == 5,
                     row: Some(i as u32),
@@ -1275,6 +1315,152 @@ pub(crate) mod tests {
         for (json, truth, min_read) in cases {
             reads_without_misreads(&fixture(json), truth, min_read);
         }
+    }
+
+    #[test]
+    fn frames_of_a_screen_recording_misread_nothing() {
+        // 1478×984 frames of a recording, panel-region crops unless noted.
+        // The cursor sits on the Available "Stock" heading in every one.
+        let perfect_augmentation = || {
+            truth(
+                [
+                    (55.0, 115),
+                    (55.75, 8),
+                    (56.0, 45),
+                    (58.0, 113),
+                    (58.33, 3),
+                    (58.33, 500),
+                ],
+                [
+                    (54.0, 5_616),
+                    (53.0, 795),
+                    (50.0, 3_150),
+                    (45.0, 270),
+                    (44.0, 440),
+                    (44.0, 19_417),
+                ],
+            )
+        };
+        let chaos = truth(
+            [
+                (1.60, 10),
+                (1.64, 11),
+                (1.66, 146),
+                (1.75, 1_000),
+                (1.75, 500),
+                (1.75, 9_490),
+            ],
+            [
+                (1.53, 153),
+                (1.50, 314),
+                (1.50, 7_203),
+                (1.50, 769),
+                (1.50, 520),
+                (1.50, 12_649),
+            ],
+        );
+        // Shown as "7.75 : 1": the wanted item is the cheaper one.
+        let exalted = truth_as(
+            |a| [a, 1.0],
+            [
+                (7.75, 31),
+                (7.67, 23),
+                (7.60, 38),
+                (7.0, 35),
+                (5.20, 2_522),
+                (5.20, 1_278),
+            ],
+            [
+                (8.0, 174),
+                (8.50, 4),
+                (8.70, 10),
+                (8.80, 35),
+                (9.0, 2_052),
+                (9.0, 5_446),
+            ],
+        );
+        let divine = truth(
+            [
+                (42.0, 1),
+                (48.50, 8),
+                (49.0, 10),
+                (50.0, 31),
+                (52.0, 5),
+                (52.0, 27),
+            ],
+            [
+                (39.0, 1_638),
+                (36.0, 216),
+                (35.0, 700),
+                (34.50, 552),
+                (34.0, 680),
+                (34.0, 11_264),
+            ],
+        );
+        let cases = [
+            // "58.33" read as "5833" by both passes on rows 4 and 5.
+            (
+                include_str!("testdata/video_perfect_augmentation_exalted_region.json"),
+                perfect_augmentation(),
+                10,
+            ),
+            // Full frame: an arrow-like glyph on competing row 3, which is
+            // not the past-the-list row.
+            (
+                include_str!("testdata/video_perfect_augmentation_exalted_fullscreen.json"),
+                perfect_augmentation(),
+                8,
+            ),
+            (
+                include_str!("testdata/video_chaos_greater_exalted_region.json"),
+                chaos,
+                11,
+            ),
+            (
+                include_str!("testdata/video_exalted_greater_exalted_region.json"),
+                exalted,
+                10,
+            ),
+            (
+                include_str!("testdata/video_divine_greater_exalted_region.json"),
+                divine,
+                12,
+            ),
+        ];
+        for (json, truth, min_read) in cases {
+            reads_without_misreads(&fixture(json), truth, min_read);
+        }
+    }
+
+    #[test]
+    fn a_lost_decimal_point_is_dropped_even_in_price_order() {
+        let lv = |b: f64| Level {
+            ratio: [1.0, b],
+            stock: 1,
+            beyond: false,
+            row: None,
+        };
+        let rights = |ls: &[Level]| ls.iter().map(|l| l.ratio[1]).collect::<Vec<_>>();
+        let levels = vec![lv(55.0), lv(56.0), lv(58.0), lv(5833.0), lv(5833.0)];
+        assert_eq!(rights(&without_lost_points(levels)), [55.0, 56.0, 58.0]);
+        let inverted = vec![
+            Level {
+                ratio: [775.0, 1.0],
+                ..lv(1.0)
+            },
+            Level {
+                ratio: [7.67, 1.0],
+                ..lv(1.0)
+            },
+            Level {
+                ratio: [7.6, 1.0],
+                ..lv(1.0)
+            },
+        ];
+        assert_eq!(without_lost_points(inverted.clone()), inverted[1..]);
+        // A wide but real table keeps its levels.
+        let wide = vec![lv(1.0), lv(20.0), lv(150.0), lv(300.0)];
+        assert_eq!(without_lost_points(wide.clone()), wide);
     }
 
     #[test]
