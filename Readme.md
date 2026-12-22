@@ -360,8 +360,8 @@ background and may lag a few seconds behind; *Stop* finishes what is queued.
 
 Every hovered book becomes one line of
 `$XDG_CONFIG_HOME/little_oil/market_watch/books.jsonl`: `id`, `version`,
-`ts_ms` (when the book was first seen), `market`, `book` (as below), `reads`
-and `frame`. Each book is read three to five times on slightly shifted
+`ts_ms` (when the book was first seen), `market`, `league` (if one is set),
+`book` (as below), `reads` and `frame`. Each book is read three to five times on slightly shifted
 pictures and the reads vote, so a single misread digit does not get through.
 `market.want` and `market.have` are read from the panel and are null unless
 the text clearly matches one item of `src/market_watch/items_poe2.txt`. A book
@@ -381,6 +381,15 @@ to: float and pin the window with app id `little_oil_next`. In sway:
 for_window [app_id="little_oil_next"] floating enable, sticky enable
 no_focus [app_id="little_oil_next"]
 ```
+
+**Upload.** With `market_watch.league` and `market_watch.upload_url` set (both
+in the Market tab; empty by default), books are sent to that big_oil server
+while recording, and its busiest markets join the suggestions. The server may
+publish them. Only books with both names are sent, each under the league that
+was set when it was recorded; books recorded with no league set stay local.
+`uploaded.json` remembers how far `books.jsonl` was sent, so books recorded
+offline go out in the next session. Books the server rejects are listed in
+`rejected.jsonl` with the reason.
 
 ### Market list
 
@@ -478,7 +487,8 @@ src/chaos_recipe.rs trade-API recipe collection
 src/item.rs        tooltip parser
 src/market_watch/  market watch: market list and log (mod.rs), record mode
                    (record.rs), OCR (ocr.rs), order-book parser (parse.rs),
-                   item names (names.rs), next market (next.rs)
+                   item names (names.rs), next market (next.rs),
+                   upload (upload.rs)
 src/stash_grid.rs  quad/map grid geometry
 src/test_support.rs FakeBackend + synthetic frames (test builds only)
 examples/fake_poe.rs synthetic "Path of Exile" window for integration tests

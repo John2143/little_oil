@@ -24,6 +24,7 @@ pub(crate) mod next;
 pub(crate) mod ocr;
 pub(crate) mod parse;
 pub(crate) mod record;
+mod upload;
 
 use crate::ScreenRegion;
 use crate::app::App;
@@ -50,6 +51,11 @@ impl WatchMarket {
             want: want.into(),
             have: have.into(),
         }
+    }
+
+    /// The same market seen from the other side.
+    fn reversed(&self) -> Self {
+        Self::new(&self.have, &self.want)
     }
 
     pub(crate) fn prompt(&self) -> String {
@@ -86,6 +92,14 @@ pub(crate) struct MarketWatchSettings {
     /// Keep the captured frame of every reading as a PNG.
     #[serde(default = "default_save_frames")]
     pub save_frames: bool,
+    /// The league being played, as the server spells it. Record mode notes
+    /// it with every book.
+    #[serde(default)]
+    pub league: String,
+    /// Address of the big_oil server recorded books are sent to. Uploading
+    /// is off while this or `league` is empty.
+    #[serde(default)]
+    pub upload_url: String,
 }
 
 /// The large-step, div-quoted markets from the big_oil market-making
@@ -125,6 +139,8 @@ impl Default for MarketWatchSettings {
             readings_per_market: default_readings_per_market(),
             ocr_scale: default_ocr_scale(),
             save_frames: default_save_frames(),
+            league: String::new(),
+            upload_url: String::new(),
         }
     }
 }
@@ -157,11 +173,17 @@ pub(crate) struct Status {
     pub last: Option<String>,
     /// Why the last read frame was not credited, if it was not.
     pub note: Option<String>,
+    /// Record mode: the markets to suggest.
+    pub markets: Vec<WatchMarket>,
     /// Record mode: when each market was last recorded, earlier sessions
     /// included.
     pub recorded: next::Times,
     /// Record mode: when the player skipped a market.
     pub skipped: next::Times,
+    /// Record mode: books sent to the server.
+    pub uploaded: u64,
+    /// Record mode: why books are not being sent, if they are not.
+    pub upload_note: Option<String>,
     pub done: bool,
 }
 
@@ -340,7 +362,7 @@ pub(crate) fn run(
     out_dir: &Path,
     ctl: &Control,
     status: &Mutex<Status>,
-    on_status: &dyn Fn(),
+    on_status: &(dyn Fn() + Sync),
 ) -> anyhow::Result<()> {
     let cfg = app.settings.read().market_watch.clone();
     let region = check_ready(&cfg)?;
@@ -504,6 +526,11 @@ pub(crate) fn record_cli(app: &App) -> anyhow::Result<()> {
         }
         if s.note != prev.note
             && let Some(note) = &s.note
+        {
+            println!("{note}");
+        }
+        if s.upload_note != prev.upload_note
+            && let Some(note) = &s.upload_note
         {
             println!("{note}");
         }
