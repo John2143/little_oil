@@ -16,6 +16,7 @@ use super::ocr::Reader;
 use super::parse::{self, Book, FrameText, Level};
 use super::{
     Control, Fingerprint, MarketWatchSettings, Pixels, Status, WatchMarket, names, next, now_ms,
+    upload,
 };
 use crate::ScreenRegion;
 use crate::app::App;
@@ -74,6 +75,9 @@ pub(crate) struct Recorded {
     /// Unix time in milliseconds of the first frame showing the book.
     pub ts_ms: u64,
     pub market: Pair,
+    /// `market_watch.league` at the time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub league: Option<String>,
     pub book: Book,
     /// OCR reads combined into `book`.
     pub reads: u32,
@@ -276,7 +280,7 @@ pub(crate) fn run(
     out_dir: &Path,
     ctl: &Control,
     status: &Mutex<Status>,
-    on_status: &dyn Fn(),
+    on_status: &(dyn Fn() + Sync),
 ) -> anyhow::Result<()> {
     let cfg = app.settings.read().market_watch.clone();
     let mut frames = Live {
@@ -294,7 +298,7 @@ fn record(
     out_dir: &Path,
     ctl: &Control,
     status: &Mutex<Status>,
-    on_status: &dyn Fn(),
+    on_status: &(dyn Fn() + Sync),
 ) -> anyhow::Result<()> {
     std::fs::create_dir_all(out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
     let update = |f: &dyn Fn(&mut Status)| {
@@ -305,6 +309,7 @@ fn record(
     update(&|s| {
         *s = Status {
             note: Some("Hover a Market Ratio".into()),
+            markets: cfg.markets.clone(),
             recorded: recorded.clone(),
             ..Status::default()
         }
@@ -314,8 +319,15 @@ fn record(
     // found only a change there is worth a read.
     let tooltip: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
     let (send, scenes) = std::sync::mpsc::sync_channel(QUEUE);
+    let server = upload::Server::of(cfg);
+    let (saved_one, on_saved) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
         let capture = scope.spawn(|| capture(frames, ctl, &tooltip, send));
+        // Dropped when recording ends, which ends the upload thread.
+        let saved_one = saved_one;
+        if let Some(server) = &server {
+            scope.spawn(move || upload::run(server, out_dir, on_saved, status, on_status));
+        }
 
         let mut current: Option<Open> = None;
         let mut saved: Option<Open> = None;
@@ -329,7 +341,9 @@ fn record(
                 return Ok(());
             }
             let named = open.tally.pair().named().is_some();
-            if let Some(line) = append(out_dir, cfg.save_frames, &open)? {
+            if let Some(line) = append(out_dir, cfg, &open)? {
+                // Nobody listens while uploading is off.
+                let _ = saved_one.send(());
                 update(&|s| {
                     s.readings_total += 1;
                     s.last = Some(line.clone());
@@ -445,7 +459,11 @@ fn capture(
 
 /// Append `open` to `out_dir/books.jsonl`, saving its frame first. Returns
 /// the line to show, or `None` when no level was read.
-fn append(out_dir: &Path, save_frame: bool, open: &Open) -> anyhow::Result<Option<String>> {
+fn append(
+    out_dir: &Path,
+    cfg: &MarketWatchSettings,
+    open: &Open,
+) -> anyhow::Result<Option<String>> {
     let (book, market) = (open.tally.book(), open.tally.pair());
     if !book.has_levels() {
         return Ok(None);
@@ -463,9 +481,10 @@ fn append(out_dir: &Path, save_frame: bool, open: &Open) -> anyhow::Result<Optio
         version: env!("CARGO_PKG_VERSION").into(),
         ts_ms,
         market,
+        league: Some(cfg.league.trim().to_string()).filter(|l| !l.is_empty()),
         book,
         reads: open.tally.reads,
-        frame: match save_frame {
+        frame: match cfg.save_frames {
             true => Some(super::save_frame(out_dir, &open.first.frame, ts_ms)?),
             false => None,
         },

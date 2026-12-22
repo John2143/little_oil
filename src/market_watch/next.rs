@@ -1,6 +1,7 @@
 //! Which market to open next while recording.
 //!
-//! The configured markets, the one recorded longest ago first. Nothing is
+//! The configured markets and the server's busiest ones ([`super::upload`]),
+//! the one recorded longest ago first. Nothing is
 //! opened for the player: the GUI's side window shows the list and the player
 //! clicks into the market.
 
@@ -21,17 +22,16 @@ pub(crate) fn known(market: &WatchMarket) -> Option<WatchMarket> {
     ))
 }
 
-/// The known ones of `markets`, the longest not recorded or skipped first;
-/// each with the time it was last recorded.
-pub(crate) fn upcoming(
-    markets: &[WatchMarket],
-    status: &Status,
-) -> Vec<(WatchMarket, Option<u64>)> {
-    let mut list: Vec<_> = markets
+/// The known ones of `status.markets`, the longest not recorded or skipped
+/// first; each with the time it was last recorded, from either side.
+pub(crate) fn upcoming(status: &Status) -> Vec<(WatchMarket, Option<u64>)> {
+    let mut list: Vec<_> = status
+        .markets
         .iter()
         .filter_map(known)
         .map(|m| {
-            let recorded = status.recorded.get(&m).copied();
+            let at = |m| status.recorded.get(m).copied();
+            let recorded = at(&m).max(at(&m.reversed()));
             (m, recorded)
         })
         .collect();
@@ -81,37 +81,37 @@ mod tests {
         WatchMarket::new(want, have)
     }
 
-    fn wants(markets: &[WatchMarket], status: &Status) -> Vec<String> {
-        upcoming(markets, status)
-            .into_iter()
-            .map(|(m, _)| m.want)
-            .collect()
+    fn wants(status: &Status) -> Vec<String> {
+        upcoming(status).into_iter().map(|(m, _)| m.want).collect()
     }
 
     #[test]
     fn the_market_recorded_longest_ago_is_next() {
         let markets =
             ["Divine Orb", "Exalted Orb", "Regal Orb", "Vaal Orb"].map(|w| market(w, "Chaos Orb"));
-        let mut status = Status::default();
+        let mut status = Status {
+            markets: markets.to_vec(),
+            ..Status::default()
+        };
         // Nothing recorded: the order of the list.
         assert_eq!(
-            wants(&markets, &status),
+            wants(&status),
             ["Divine Orb", "Exalted Orb", "Regal Orb", "Vaal Orb"]
         );
         status.recorded.insert(markets[0].clone(), 300);
         status.recorded.insert(markets[1].clone(), 200);
         status.recorded.insert(markets[2].clone(), 100);
         assert_eq!(
-            wants(&markets, &status),
+            wants(&status),
             ["Vaal Orb", "Regal Orb", "Exalted Orb", "Divine Orb"]
         );
         // Skipping moves a market to the back without calling it recorded.
         status.skipped.insert(markets[3].clone(), 400);
         assert_eq!(
-            wants(&markets, &status),
+            wants(&status),
             ["Regal Orb", "Exalted Orb", "Divine Orb", "Vaal Orb"]
         );
-        assert_eq!(upcoming(&markets, &status)[3].1, None);
+        assert_eq!(upcoming(&status)[3].1, None);
     }
 
     #[test]
@@ -120,15 +120,21 @@ mod tests {
             market("divine orb", "CHAOS ORB"),
             market("Divine Orbb", "Chaos Orb"),
         ];
-        let mut status = Status::default();
+        let mut status = Status {
+            markets: markets.to_vec(),
+            ..Status::default()
+        };
         status
             .recorded
             .insert(market("Divine Orb", "Chaos Orb"), 100);
         assert_eq!(
-            upcoming(&markets, &status),
+            upcoming(&status),
             [(market("Divine Orb", "Chaos Orb"), Some(100))]
         );
         assert_eq!(known(&markets[1]), None);
+        // The other direction shows the same book.
+        status.recorded = Times::from([(market("Chaos Orb", "Divine Orb"), 200)]);
+        assert_eq!(upcoming(&status)[0].1, Some(200));
     }
 
     #[test]
