@@ -262,6 +262,7 @@ Usage: little_oil [COMMAND]
   set-region <inventory|stash|window|map|market>   Pick and save a screen region
   keybinds                Print ready-to-paste keybind snippets
   market-watch            Prompt for each market and read its order book
+  market-watch record     Log every order book you hover, until Ctrl-C
   market-watch read <PNG>...   OCR saved frames/screenshots, print the books
   empty                   Ctrl+click every occupied slot, up to 3 verify passes
   emptyr                  Same as empty, but right-click every occupied slot
@@ -338,27 +339,44 @@ Reads PoE2 Currency Exchange order books off the screen. It only captures and
 reads the screen: it never moves the pointer, clicks or presses keys.
 
 Continuous screen reading goes beyond GGG's published overlay rule (one screen
-read per manual key press). little_oil has a GGG exception, which asks for an
-additional review of new features: get this one reviewed before using it on a
-live account.
+read per manual key press). GGG allowed it for little_oil on the condition
+that the player opens each market themselves.
 
 1. `little_oil set-region market` (or Calibrate → *Market order book*): drag a
    box around the top of the Currency Exchange panel, covering both item
    names and the space where the Market Ratio tooltip opens (from its
    "Available Trades" heading down past the last Competing Trades row). Keep
    it to the panel: OCR of the whole screen loses rows.
-2. Open the **Market** tab and press *Start market watch* (or run
-   `little_oil market-watch` in a terminal). The first start downloads the OCR
-   models (~12 MB, below).
-3. For each market in `market_watch.markets` the tab says *Open I Want: X / I
-   Have: Y, then hover the Market Ratio*. Do that. The region is captured
-   every `interval_ms`. Once the picture has held still for `settle_frames`
-   captures, it is OCR'd and the two tables
-   ("Available Trades", "Competing Trades") are parsed. A reading counts for
-   the market only when both item names are visible, so a book that still shows
-   the previous market is logged but not credited. After
-   `readings_per_market` credited readings the next market is prompted.
-   *Skip market* and *Stop* do what they say.
+2. Open the **Market** tab and press *Record* or *Start market list* (or run
+   `little_oil market-watch record` or `little_oil market-watch` in a
+   terminal). The first start downloads the OCR models (~12 MB, below).
+
+### Record
+
+Open any market and hover its Market Ratio; keep going for as many markets as
+you like, then press *Stop* (Ctrl-C in a terminal, once the last tooltip is
+closed). Hold each hover for about half a second. Reading happens in the
+background and may lag a few seconds behind; *Stop* finishes what is queued.
+
+Every hovered book becomes one line of
+`$XDG_CONFIG_HOME/little_oil/market_watch/books.jsonl`: `id`, `version`,
+`ts_ms` (when the book was first seen), `market`, `book` (as below), `reads`
+and `frame`. Each book is read three to five times on slightly shifted
+pictures and the reads vote, so a single misread digit does not get through.
+`market.want` and `market.have` are read from the panel and are null unless
+the text clearly matches one item of `src/market_watch/items_poe2.txt`. A book
+shown again within ten seconds, unchanged, is not saved twice.
+
+### Market list
+
+For each market in `market_watch.markets` the tab says *Open I Want: X / I
+Have: Y, then hover the Market Ratio*. Do that. The region is captured every
+`interval_ms`. Once the picture has held still for `settle_frames` captures,
+it is OCR'd and the two tables ("Available Trades", "Competing Trades") are
+parsed. A reading counts for the market only when both item names are visible,
+so a book that still shows the previous market is logged but not credited.
+After `readings_per_market` credited readings the next market is prompted.
+*Skip market* and *Stop* do what they say.
 
 Readings are appended to `$XDG_CONFIG_HOME/little_oil/market_watch/readings.jsonl`,
 one JSON object per line: `ts_ms`, `market` (`want`/`have`), `verified`,
@@ -443,8 +461,9 @@ src/platform/      Backend trait and per-desktop implementations
 src/auto_roll.rs   auto-roll files
 src/chaos_recipe.rs trade-API recipe collection
 src/item.rs        tooltip parser
-src/market_watch/  market watch: capture loop and log (mod.rs), OCR (ocr.rs),
-                   order-book parser (parse.rs)
+src/market_watch/  market watch: market list and log (mod.rs), record mode
+                   (record.rs), OCR (ocr.rs), order-book parser (parse.rs),
+                   item names (names.rs)
 src/stash_grid.rs  quad/map grid geometry
 src/test_support.rs FakeBackend + synthetic frames (test builds only)
 examples/fake_poe.rs synthetic "Path of Exile" window for integration tests

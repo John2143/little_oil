@@ -10,7 +10,9 @@
 #   2. run `little_oil market-watch` and let its capture loop settle, OCR the
 #      frame, parse the two tables, verify both item names, log the reading
 #      and stop after one reading,
-#   3. check readings.jsonl, the saved frame PNG and that no input was sent.
+#   3. check readings.jsonl, the saved frame PNG and that no input was sent,
+#   4. run `little_oil market-watch record`, close the window once the book was
+#      seen, and check the line it adds to books.jsonl.
 #
 # Requires sway, swaymsg, python3, the OCR models (downloaded on first use),
 # and a writable /dev/uinput (little_oil opens it at startup).
@@ -34,10 +36,12 @@ MARKET_H=620
 WORK=""
 SWAY_PID=""
 FAKE_PID=""
+RECORD_PID=""
 
 cleanup() {
   local status=$?
   [ -n "$FAKE_PID" ] && kill "$FAKE_PID" 2>/dev/null || true
+  [ -n "$RECORD_PID" ] && kill "$RECORD_PID" 2>/dev/null || true
   [ -n "$SWAY_PID" ] && kill "$SWAY_PID" 2>/dev/null || true
   if [ -n "$WORK" ] && [ "$status" -ne 0 ]; then
     echo "--- diagnostics (work dir: $WORK)" >&2
@@ -239,4 +243,40 @@ assert not any(line.startswith("CLICK ") for line in fake), "market watch sent i
 print(f"   verified reading: {read}/12 levels read, {book['unparsed_rows']} unread, 0 misread")
 PY
 
-echo "PASS: market-watch captured, settled, OCR'd and logged a verified book without input"
+echo "== little_oil market-watch record"
+"$LITTLE_OIL" market-watch record >"$WORK/record.out" 2>"$WORK/record.err" &
+RECORD_PID=$!
+wait_for '^Reading' "$WORK/record.out" 600 || fail "record mode never saw the book: $(cat "$WORK/record.out" "$WORK/record.err")"
+grep -q '^CLICK ' "$WORK/fake.out" && fail "record mode sent input"
+# The book is saved once it is gone from the screen.
+kill "$FAKE_PID"
+FAKE_PID=""
+wait_for '^Saved' "$WORK/record.out" 600 || fail "record mode never saved the book: $(cat "$WORK/record.out" "$WORK/record.err")"
+kill "$RECORD_PID"
+
+python3 - "$XDG_CONFIG_HOME/little_oil/market_watch" <<'PY'
+import json
+import os
+import sys
+
+out_dir = sys.argv[1]
+(line,) = open(os.path.join(out_dir, "books.jsonl")).read().splitlines()
+recorded = json.loads(line)
+assert recorded["market"]["want"] in ("Divine Orb", None), recorded["market"]
+assert recorded["market"]["have"] in ("Chaos Orb", None), recorded["market"]
+assert recorded["reads"] >= 3, recorded["reads"]
+assert os.path.exists(os.path.join(out_dir, recorded["frame"]))
+stocks = {
+    "available": {27.40: {50}, 27.44: {18}, 27.50: {66}, 27.57: {56}, 27.60: {25, 15120}},
+    "competing": {27.40: {2000}, 27.38: {1533}, 27.37: {1177}, 27.36: {903, 684, 1431668}},
+}
+read = 0
+for side, truth in stocks.items():
+    for level in recorded["book"][side]:
+        assert level["stock"] in truth.get(level["ratio"][1], ()), f"misread {side} {level}"
+        read += 1
+assert read >= 8, f"only {read} of 12 levels read"
+print(f"   recorded: {recorded['market']}, {read}/12 levels, {recorded['reads']} reads")
+PY
+
+echo "PASS: market-watch read a listed market and recorded a hovered one without input"

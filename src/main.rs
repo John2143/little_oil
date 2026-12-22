@@ -251,6 +251,12 @@ where
 }
 
 fn main() -> anyhow::Result<()> {
+    // Market watch OCR would use every core and starve the game: four threads
+    // take under half the CPU time and about a quarter longer.
+    if std::env::var_os("RTEN_NUM_THREADS").is_none() {
+        // SAFETY: nothing has started another thread yet.
+        unsafe { std::env::set_var("RTEN_NUM_THREADS", "4") };
+    }
     #[cfg(target_os = "windows")]
     crate::platform::windows::set_dpi_awareness();
     tracing_subscriber::fmt::init();
