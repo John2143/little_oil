@@ -41,13 +41,13 @@ pub(crate) struct Word {
 }
 
 impl Word {
-    fn cx(&self) -> i32 {
+    pub(super) fn cx(&self) -> i32 {
         self.x + self.w / 2
     }
-    fn cy(&self) -> i32 {
+    pub(super) fn cy(&self) -> i32 {
         self.y + self.h / 2
     }
-    fn bottom(&self) -> i32 {
+    pub(super) fn bottom(&self) -> i32 {
         self.y + self.h
     }
 }
@@ -322,7 +322,7 @@ fn without_lost_points(levels: Vec<Level>) -> Vec<Level> {
 /// game sorts both tables that way, so a level off the order is a misread,
 /// e.g. `27.36` read as `2736` once its dot was lost. When the order cannot
 /// tell which of two levels is wrong (`27.40, 2.31, 27.50`), both go.
-fn in_order(levels: Vec<Level>, ascending: bool) -> Vec<Level> {
+pub(super) fn in_order(levels: Vec<Level>, ascending: bool) -> Vec<Level> {
     let key = |l: &Level| {
         let v = l.ratio[1] / l.ratio[0];
         if ascending { v } else { -v }
@@ -412,6 +412,13 @@ pub(crate) struct Columns {
     pub y1: i32,
 }
 
+impl Columns {
+    /// `(x0, y0, x1, y1)` around both columns.
+    pub(crate) fn bounds(&self) -> (i32, i32, i32, i32) {
+        (self.x0, self.y0, self.x1, self.y1)
+    }
+}
+
 /// The tooltip's [`Columns`], or `None` without a table heading.
 pub(crate) fn tooltip_columns(lines: &[Line]) -> Option<Columns> {
     let g = find_geometry(lines)?;
@@ -426,7 +433,16 @@ pub(crate) fn tooltip_columns(lines: &[Line]) -> Option<Columns> {
     })
 }
 
-fn words(lines: &[Line]) -> impl Iterator<Item = &Word> {
+/// Whether a tooltip seems to be open although its table headings were not
+/// recognised.
+pub(super) fn hints_at_tooltip(text: &FrameText) -> bool {
+    text.passes()
+        .into_iter()
+        .flat_map(words)
+        .any(|w| is_word(w, "TRADES", 1) || is_word(w, "STOCK", 1))
+}
+
+pub(super) fn words(lines: &[Line]) -> impl Iterator<Item = &Word> {
     lines.iter().flat_map(|l| l.words.iter())
 }
 
@@ -438,7 +454,7 @@ fn letters(s: &str) -> String {
         .collect()
 }
 
-fn is_word(w: &Word, target: &str, max_dist: usize) -> bool {
+pub(super) fn is_word(w: &Word, target: &str, max_dist: usize) -> bool {
     let l = letters(&w.text);
     !l.is_empty() && levenshtein(&l, target) <= max_dist
 }
@@ -860,7 +876,7 @@ fn wraps_into(a: &Line, b: &Line) -> bool {
     by > ay && by - ay <= 2 * ah && bx0 < ax1 && ax0 < bx1
 }
 
-fn levenshtein(a: &str, b: &str) -> usize {
+pub(super) fn levenshtein(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
     levenshtein_chars(&a, &b)

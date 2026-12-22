@@ -1,0 +1,733 @@
+Adaptive Alloy
+Adaptive Catalyst
+Adept Rune
+Ahn's Citadel
+Ailith's Chimes
+Aldur's Legacy
+Aldur's Saga
+Altered Collarbone
+Amanamu's Gaze
+Amanamu's Tithe
+An Audience with the King
+Ancient Collarbone
+Ancient Concentrated Liquid Fear
+Ancient Concentrated Liquid Isolation
+Ancient Concentrated Liquid Suffering
+Ancient Crisis Fragment
+Ancient Diluted Liquid Greed
+Ancient Diluted Liquid Guilt
+Ancient Diluted Liquid Ire
+Ancient Infuser
+Ancient Jawbone
+Ancient Liquid Despair
+Ancient Liquid Disgust
+Ancient Liquid Envy
+Ancient Liquid Paranoia
+Ancient Potent Liquid Contempt
+Ancient Potent Liquid Ferocity
+Ancient Potent Liquid Melancholy
+Ancient Rib
+Ancient Rune of Animosity
+Ancient Rune of Blades
+Ancient Rune of Control
+Ancient Rune of Decay
+Ancient Rune of Detonation
+Ancient Rune of Discovery
+Ancient Rune of Dueling
+Ancient Rune of Extraction
+Ancient Rune of Mechanism
+Ancient Rune of Prowess
+Ancient Rune of Retaliation
+Ancient Rune of Shattering
+Ancient Rune of Splinters
+Ancient Rune of Witchcraft
+Ancient Rune of the Horde
+Ancient Rune of the Titan
+Arakaali's Lust
+Arbiter's Ignition
+Arbiter's Reach
+Arcanist's Etcher
+Architect's Orb
+Arjun's Medal
+Armourer's Scrap
+Artificer's Orb
+Artificer's Shard
+Astrid's Creativity
+Atalui's Bloodletting
+Atmohua's Soul Core of Retreat
+Atziri's Allure
+Atziri's Communion
+Atziri's Impatience
+Atziri's Soul Core of Alacrity
+Atziri's Soul Core of Devotion
+Atziri's Soul Core of Inoculation
+Atziri's Soul Core of Vitality
+Auric Gold
+Azmeri Reliquary Key
+Bear Idol
+Betrayal of Aldur
+Bhatair's Vengeance
+Black Scythe Artifact
+Blacksmith's Whetstone
+Blazing Flux
+Bloodstone of Sevira
+Bloodvial of Eldra
+Bloodvial of Komaki
+Bloodvial of Rithva
+Bloodvial of Sevira
+Boar Idol
+Body Rune
+Breach Splinter
+Breachlord Sac
+Breachlord's Amalgam
+Breachlord's Rift
+Breachstone
+Breath of Aldur
+Broken Circle Artifact
+Brutus' Brain
+Cadigan's Epiphany
+Call of the Shadows
+Carapace Catalyst
+Carved Cunning
+Carved Majesty
+Carved Mischief
+Carved Tenacity
+Cat Idol
+Catha's Brilliance
+Celestial Alloy
+Chance Shard
+Chaos Orb
+Charging Rune
+Chayula's Catalyst
+Chilling Flux
+Cholotl's Soul Core of War
+Cirel's Cultivation
+Citaqualotl's Soul Core of Foulness
+Citaqualotl's Thesis
+Concentrated Liquid Fear
+Concentrated Liquid Isolation
+Concentrated Liquid Suffering
+Core Destabiliser
+Countess Seske's Rune of Archery
+Courtesan Mannan's Rune of Cruelty
+Cowardly Fate
+Crackling Flux
+Craiceann's Rune of Recovery
+Craiceann's Rune of Warding
+Crimson Iron
+Cryptic Key
+Crystallised Corruption
+Cyclonic Alloy
+Daresso's Passion
+Darktongue's Reproach
+Deadly Fate
+Desert Rune
+Dialla's Desire
+Diluted Liquid Greed
+Diluted Liquid Guilt
+Diluted Liquid Ire
+Divine Orb
+Doedre's Undoing
+Dominus' Grasp
+Einhar's Beastrite
+Emergent Instinct
+Emergent Possibility
+Emergent Protection
+Emergent Vigour
+Eonyr's Thunder
+Esh's Catalyst
+Esh's Prowess
+Esh's Radiance
+Essence of Abrasion
+Essence of Alacrity
+Essence of Battle
+Essence of Command
+Essence of Delirium
+Essence of Electricity
+Essence of Enhancement
+Essence of Flames
+Essence of Grounding
+Essence of Haste
+Essence of Horror
+Essence of Hysteria
+Essence of Ice
+Essence of Insanity
+Essence of Insulation
+Essence of Opulence
+Essence of Ruin
+Essence of Seeking
+Essence of Sorcery
+Essence of Thawing
+Essence of the Abyss
+Essence of the Body
+Essence of the Breach
+Essence of the Infinite
+Essence of the Mind
+Estazunti's Soul Core of Convalescence
+Eternal Gold
+Exalted Orb
+Exceptional Verisium
+Exotic Coinage
+Expansive Alloy
+Expedition Logbook
+Faded Crisis Fragment
+Farrul's Rune of Grace
+Farrul's Rune of the Chase
+Farrul's Rune of the Hunt
+Fenumus' Rune of Agony
+Fenumus' Rune of Draining
+Fenumus' Rune of Spinning
+Flesh Catalyst
+Fox Idol
+Fracturing Orb
+Garukhan's Resolve
+Gemcutter's Prism
+Glacial Rune
+Glassblower's Bauble
+Gnawed Collarbone
+Gnawed Jawbone
+Gnawed Rib
+Greater Adept Rune
+Greater Body Rune
+Greater Chaos Orb
+Greater Charging Rune
+Greater Desert Rune
+Greater Essence of Abrasion
+Greater Essence of Alacrity
+Greater Essence of Battle
+Greater Essence of Command
+Greater Essence of Electricity
+Greater Essence of Enhancement
+Greater Essence of Flames
+Greater Essence of Grounding
+Greater Essence of Haste
+Greater Essence of Ice
+Greater Essence of Insulation
+Greater Essence of Opulence
+Greater Essence of Ruin
+Greater Essence of Seeking
+Greater Essence of Sorcery
+Greater Essence of Thawing
+Greater Essence of the Body
+Greater Essence of the Infinite
+Greater Essence of the Mind
+Greater Exalted Orb
+Greater Glacial Rune
+Greater Inspiration Rune
+Greater Iron Rune
+Greater Jeweller's Orb
+Greater Mind Rune
+Greater Orb of Augmentation
+Greater Orb of Transmutation
+Greater Rebirth Rune
+Greater Regal Orb
+Greater Resolve Rune
+Greater Robust Rune
+Greater Rune of Alacrity
+Greater Rune of Leadership
+Greater Rune of Nobility
+Greater Rune of Tithing
+Greater Stone Rune
+Greater Storm Rune
+Greater Vision Rune
+Greater Ward Rune
+Greatwolf's Bane
+Guatelitzi's Ablation
+Guatelitzi's Soul Core of Endurance
+Guatelitzi's Thesis
+Hawk Idol
+Hayoxi's Fulmination
+Hayoxi's Soul Core of Heatproofing
+Head of the King
+Hedgewitch Assandra's Rune of Wisdom
+Helbrym's Hide
+Her Declaration
+Hinekora's Lock
+Hyrri's Draw
+Idol of Alira
+Idol of Eeshta
+Idol of Egrin
+Idol of Eramir
+Idol of Greust
+Idol of Grold
+Idol of Kraityn
+Idol of Maxarius
+Idol of Oak
+Idol of Ralakesh
+Idol of Silk
+Idol of Sirrius
+Idol of Thruldana
+Idol of Yeena
+Idol of the Martyr
+Idol of the Pharisee
+Idol of the Sycophant
+Incurable Hide
+Innocence's Ambition
+Inspiration Rune
+Ire of Aldur
+Iron Rune
+Ixchel's Torment
+Jiquani's Soul Core of Abundance
+Jiquani's Soul Core of Automation
+Jiquani's Soul Core of Malediction
+Jiquani's Soul Core of Munitions
+Jiquani's Soul Core of Quaking
+Jiquani's Soul Core of Radiance
+Jiquani's Soul Core of Rallying
+Jiquani's Soul Core of Rippling
+Jiquani's Soul Core of Severing
+Jiquani's Soul Core of Snares
+Jiquani's Soul Core of Squalls
+Jiquani's Soul Core of Targeting
+Jiquani's Soul Core of Thundering
+Jiquani's Thesis
+Kalisa's Crescendo
+Kamasa's Orb of Sacrifice
+Kaom's Madness
+Katla's Gloom
+Khatal's Rejuvenation
+Kolr's Hunt
+Kopec's Orb of Sacrifice
+Kulemak's Dominion
+Kulemak's Invitation
+Kurgal's Gaze
+Kurgal's Leash
+Lady Hestra's Rune of Winter
+Lesser Adept Rune
+Lesser Body Rune
+Lesser Charging Rune
+Lesser Desert Rune
+Lesser Essence of Abrasion
+Lesser Essence of Alacrity
+Lesser Essence of Battle
+Lesser Essence of Command
+Lesser Essence of Electricity
+Lesser Essence of Enhancement
+Lesser Essence of Flames
+Lesser Essence of Grounding
+Lesser Essence of Haste
+Lesser Essence of Ice
+Lesser Essence of Insulation
+Lesser Essence of Opulence
+Lesser Essence of Ruin
+Lesser Essence of Seeking
+Lesser Essence of Sorcery
+Lesser Essence of Thawing
+Lesser Essence of the Body
+Lesser Essence of the Infinite
+Lesser Essence of the Mind
+Lesser Glacial Rune
+Lesser Inspiration Rune
+Lesser Iron Rune
+Lesser Jeweller's Orb
+Lesser Mind Rune
+Lesser Rebirth Rune
+Lesser Resolve Rune
+Lesser Robust Rune
+Lesser Stone Rune
+Lesser Storm Rune
+Lesser Vision Rune
+Lesser Ward Rune
+Liquid Despair
+Liquid Disgust
+Liquid Envy
+Liquid Paranoia
+Liquid Verisium
+Lundara's Gale
+Mark of Silas
+Masterwork Rune
+Medved's Crest of the Circle
+Medved's Felling
+Medved's Saga
+Medved's Tending
+Meginord's Pride
+Mind Rune
+Mirror of Kalandra
+Morgana's Tempest
+Mystic Alloy
+Mórrigan's Insight
+Necrotic Catalyst
+Neural Catalyst
+Ngamahu's Fire
+Oisín's Oath
+Olroth's Conviction
+Olroth's Crest of the Sun
+Olroth's Hubris
+Olroth's Reliquary Key
+Olroth's Saga
+Omen of Abyssal Echoes
+Omen of Amelioration
+Omen of Answered Prayers
+Omen of Bartering
+Omen of Catalysing Exaltation
+Omen of Chance
+Omen of Chaotic Effectiveness
+Omen of Chaotic Monsters
+Omen of Chaotic Quantity
+Omen of Chaotic Rarity
+Omen of Corruption
+Omen of Dextral Alchemy
+Omen of Dextral Annulment
+Omen of Dextral Coronation
+Omen of Dextral Crystallisation
+Omen of Dextral Erasure
+Omen of Dextral Exaltation
+Omen of Dextral Necromancy
+Omen of Gambling
+Omen of Greater Annulment
+Omen of Greater Exaltation
+Omen of Homogenising Coronation
+Omen of Homogenising Exaltation
+Omen of Light
+Omen of Putrefaction
+Omen of Refreshment
+Omen of Reinforcements
+Omen of Resurgence
+Omen of Sanctification
+Omen of Secret Compartments
+Omen of Sinistral Alchemy
+Omen of Sinistral Annulment
+Omen of Sinistral Coronation
+Omen of Sinistral Crystallisation
+Omen of Sinistral Erasure
+Omen of Sinistral Exaltation
+Omen of Sinistral Necromancy
+Omen of Whittling
+Omen of the Ancients
+Omen of the Blackblooded
+Omen of the Blessed
+Omen of the Hunt
+Omen of the Liege
+Omen of the Sovereign
+Opiloti's Soul Core of Assault
+Orb of Alchemy
+Orb of Annulment
+Orb of Augmentation
+Orb of Chance
+Orb of Extraction
+Orb of Transmutation
+Order Artifact
+Origin Core
+Origin Cradle
+Origin Spark
+Owl Idol
+Ox Idol
+Panther Idol
+Paquate's Pact
+Passion of Aldur
+Perfect Adept Rune
+Perfect Body Rune
+Perfect Chaos Orb
+Perfect Charging Rune
+Perfect Desert Rune
+Perfect Essence of Abrasion
+Perfect Essence of Alacrity
+Perfect Essence of Battle
+Perfect Essence of Command
+Perfect Essence of Electricity
+Perfect Essence of Enhancement
+Perfect Essence of Flames
+Perfect Essence of Grounding
+Perfect Essence of Haste
+Perfect Essence of Ice
+Perfect Essence of Insulation
+Perfect Essence of Opulence
+Perfect Essence of Ruin
+Perfect Essence of Seeking
+Perfect Essence of Sorcery
+Perfect Essence of Thawing
+Perfect Essence of the Body
+Perfect Essence of the Infinite
+Perfect Essence of the Mind
+Perfect Exalted Orb
+Perfect Flux
+Perfect Glacial Rune
+Perfect Inspiration Rune
+Perfect Iron Rune
+Perfect Jeweller's Orb
+Perfect Mind Rune
+Perfect Orb of Augmentation
+Perfect Orb of Transmutation
+Perfect Rebirth Rune
+Perfect Regal Orb
+Perfect Resolve Rune
+Perfect Robust Rune
+Perfect Stone Rune
+Perfect Storm Rune
+Perfect Vision Rune
+Perfect Ward Rune
+Petition Splinter
+Potent Liquid Contempt
+Potent Liquid Ferocity
+Potent Liquid Melancholy
+Preserved Collarbone
+Preserved Cranium
+Preserved Jawbone
+Preserved Rib
+Preserved Vertebrae
+Primary Calamity Fragment
+Primate Idol
+Prismatic Alloy
+Protective Alloy
+Prototype Seventeen
+Quipolatl's Soul Core of Flow
+Quipolatl's Thesis
+Rabbit Idol
+Rakiata's Flow
+Ratha's Assault
+Raven's Reflection
+Raven-Touched Shard
+Raw Bloodstone
+Reaver Catalyst
+Rebirth Rune
+Refined Adaptive Catalyst
+Refined Carapace Catalyst
+Refined Chayula's Catalyst
+Refined Esh's Catalyst
+Refined Flesh Catalyst
+Refined Necrotic Catalyst
+Refined Neural Catalyst
+Refined Reaver Catalyst
+Refined Sibilant Catalyst
+Refined Skittering Catalyst
+Refined Tul's Catalyst
+Refined Uul-Netol's Catalyst
+Refined Xoph's Catalyst
+Regal Orb
+Regal Shard
+Resolve Rune
+Revered Starlit Ore
+Rigwald's Ferocity
+Ritualistic Reliquary Key
+Robust Rune
+Romira's Requital
+Rune of Accumulation
+Rune of Confrontation
+Rune of Consistency
+Rune of Culmination
+Rune of Foundations
+Rune of Liberation
+Rune of Reach
+Rune of Renown
+Rune of Vital Flame
+Rune of Vitality
+Rune of the Blossom
+Rune of the Hunt
+Rune of the Prism
+Runic Alloy
+Runic Splinter
+Sacred Bloom
+Sanguar Oil
+Sanguar Resin
+Sanguar Thread
+Sanguine Iron
+Saqawal's Rune of Erosion
+Saqawal's Rune of Memory
+Saqawal's Rune of the Sky
+Scarlet Hide
+Scroll of Wisdom
+Seraph's Heart
+Serle's Triumph
+Sevira's Devotion
+Sevira's First Signet
+Sevira's Malice
+Sevira's Second Signet
+Sevira's Third Signet
+Shattered Triskelion
+Sibilant Catalyst
+Silas' Hunger
+Simulacrum
+Simulacrum Splinter
+Sin's Lament
+Sione's Temper
+Skittering Catalyst
+Snake Idol
+Solerai's Spite
+Soul Core of Atmohua
+Soul Core of Azcapa
+Soul Core of Cholotl
+Soul Core of Citaqualotl
+Soul Core of Jiquani
+Soul Core of Opiloti
+Soul Core of Puhuarte
+Soul Core of Quipolatl
+Soul Core of Tacati
+Soul Core of Ticaba
+Soul Core of Topotante
+Soul Core of Tzamoto
+Soul Core of Xopec
+Soul Core of Zalatl
+Soul Core of Zantipi
+Sovereign Alloy
+Sovereign Iron
+Stag Idol
+Starlit Ore
+Stoat Idol
+Stone Rune
+Storm Rune
+Styrn's Ferocity
+Styrn's Mountain
+Sun Artifact
+Swift Alloy
+Tacati's Ire
+Tacati's Soul Core of Affliction
+Tangmazu's Reliquary Key
+Tangmazu's Thurible
+Tasalio's Rhythm
+Tawhoa's Tending
+Tecrod's Gaze
+Tecrod's Revenge
+Thane Girt's Rune of Wildness
+Thane Grannell's Rune of Mastery
+Thane Leld's Rune of Spring
+Thane Myrk's Rune of Summer
+Thaumaturgic Flux (Level 10)
+Thaumaturgic Flux (Level 11)
+Thaumaturgic Flux (Level 12)
+Thaumaturgic Flux (Level 13)
+Thaumaturgic Flux (Level 14)
+Thaumaturgic Flux (Level 15)
+Thaumaturgic Flux (Level 16)
+Thaumaturgic Flux (Level 17)
+Thaumaturgic Flux (Level 18)
+Thaumaturgic Flux (Level 19)
+Thaumaturgic Flux (Level 20)
+Thaumaturgic Flux (Level 5)
+Thaumaturgic Flux (Level 6)
+Thaumaturgic Flux (Level 7)
+Thaumaturgic Flux (Level 8)
+Thaumaturgic Flux (Level 9)
+The Arbiter's Reliquary Key
+The Greatwolf's Rune of Claws
+The Greatwolf's Rune of Willpower
+The Runebinder's Alloy
+The Runefather's Alloy
+The Trialmaster's Reliquary Key
+The Triskelion Reforged
+Thrud's Might
+Topotante's Soul Core of Dampening
+Transcendent Alloy
+Transmutation Shard
+Trickster's Shard
+Tul's Avalanche
+Tul's Catalyst
+Tul's Stillness
+Twilight Reliquary Key
+Tzamoto's Soul Core of Ferocity
+Uhtred's Augury
+Uhtred's Constellation
+Uhtred's Crest of the Chalice
+Uhtred's Exodus
+Uhtred's Omen
+Uhtred's Rite
+Uhtred's Saga
+Uhtred's Sidereus
+Ulaman's Gaze
+Uncut Skill Gem (Level 1)
+Uncut Skill Gem (Level 10)
+Uncut Skill Gem (Level 11)
+Uncut Skill Gem (Level 12)
+Uncut Skill Gem (Level 13)
+Uncut Skill Gem (Level 14)
+Uncut Skill Gem (Level 15)
+Uncut Skill Gem (Level 16)
+Uncut Skill Gem (Level 17)
+Uncut Skill Gem (Level 18)
+Uncut Skill Gem (Level 19)
+Uncut Skill Gem (Level 2)
+Uncut Skill Gem (Level 20)
+Uncut Skill Gem (Level 3)
+Uncut Skill Gem (Level 4)
+Uncut Skill Gem (Level 5)
+Uncut Skill Gem (Level 6)
+Uncut Skill Gem (Level 7)
+Uncut Skill Gem (Level 8)
+Uncut Skill Gem (Level 9)
+Uncut Spirit Gem (Level 10)
+Uncut Spirit Gem (Level 11)
+Uncut Spirit Gem (Level 12)
+Uncut Spirit Gem (Level 13)
+Uncut Spirit Gem (Level 14)
+Uncut Spirit Gem (Level 15)
+Uncut Spirit Gem (Level 16)
+Uncut Spirit Gem (Level 17)
+Uncut Spirit Gem (Level 18)
+Uncut Spirit Gem (Level 19)
+Uncut Spirit Gem (Level 20)
+Uncut Spirit Gem (Level 4)
+Uncut Spirit Gem (Level 5)
+Uncut Spirit Gem (Level 6)
+Uncut Spirit Gem (Level 7)
+Uncut Spirit Gem (Level 8)
+Uncut Spirit Gem (Level 9)
+Uncut Support Gem (Level 1)
+Uncut Support Gem (Level 2)
+Uncut Support Gem (Level 3)
+Uncut Support Gem (Level 4)
+Uncut Support Gem (Level 5)
+Undying Hide
+Uromoti's Soul Core of Attenuation
+Uruk's Smelting
+Uul-Netol's Catalyst
+Uul-Netol's Embrace
+Vaal Arcanist's Infuser
+Vaal Armourer's Infuser
+Vaal Blacksmith's Infuser
+Vaal Catalysing Infuser
+Vaal Cultivation Orb
+Vaal Orb
+Vaal Siphoner
+Varashta's Blessing
+Venerable Starlit Ore
+Veridical Starlit Ore
+Verisium
+Vermilion Gold
+Victorious Fate
+Vilenta's Propulsion
+Viridi's Lead
+Vision Rune
+Void Flux
+Vorana's Carnage
+Vorana's Crest of the Scythe
+Vorana's Saga
+Vorana's Siege
+Vruun's Aftermath
+Vruun's Inevitability
+Ward Rune
+Warding Rune of Annihilation
+Warding Rune of Armature
+Warding Rune of Bodyguards
+Warding Rune of Courage
+Warding Rune of Desperation
+Warding Rune of Disintegration
+Warding Rune of Equinox
+Warding Rune of Glancing
+Warding Rune of Heart
+Warding Rune of Hollowing
+Warding Rune of Nourishment
+Warding Rune of Obsession
+Warding Rune of Protection
+Warding Rune of Reinforcement
+Warding Rune of Salvaging
+Warding Rune of Stability
+Warding Rune of Symbiosis
+Warding Starlit Ore
+Weathered Crisis Fragment
+Wolf Idol
+Xesht's Reliquary Key
+Xibaqua's Rending
+Xipocado's Soul Core of Dominion
+Xopec's Soul Core of Power
+Xoph's Catalyst
+Xoph's Pyre
+Yaomac's Orb of Sacrifice
+Yugul's Orb of Sacrifice
+Zalatl's Soul Core of Insulation
+Zarokh's Refrain
+Zarokh's Reliquary Key: Against the Darkness
+Zarokh's Reliquary Key: Blessed Bonds
+Zarokh's Reliquary Key: Sandstorm Visage
+Zarokh's Reliquary Key: Sekhema's Resolve
+Zarokh's Reliquary Key: Temporalis
+Zarokh's Revolt
+Zerphi's Infamy

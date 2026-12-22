@@ -14,8 +14,9 @@
 //!   region (game/inventory/stash/map), re-sample inventory colors.
 //! * **Inventory** — capture + live occupied-slot overlay.
 //! * **Health** — checkhealth-style diagnostics (also `little_oil doctor`).
-//! * **Market** — market watch: prompts for each currency-exchange market and
-//!   reads its order book off the screen (see [`crate::market_watch`]).
+//! * **Market** — market watch: reads currency-exchange order books off the
+//!   screen, either every one hovered (Record) or prompting for each market of
+//!   a list (see [`crate::market_watch`]).
 //! * **Settings** — edit region numbers, pointer scale, focus clicks.
 
 use crate::actions::{ACTIONS, Action};
@@ -58,6 +59,15 @@ struct WatchHandle {
     ctl: Arc<crate::market_watch::Control>,
     status: Arc<Mutex<crate::market_watch::Status>>,
     running: Arc<AtomicBool>,
+    mode: WatchMode,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum WatchMode {
+    /// Log every order book the player hovers.
+    Record,
+    /// Prompt for each market of the configured list.
+    List,
 }
 
 /// Shared state between the UI thread and background action threads.
@@ -447,7 +457,7 @@ impl LittleOilGui {
 
     /// Start the market watch on a worker thread. Shares the action runner's
     /// busy flag so no macro runs while the screen is being read.
-    fn start_watch(&mut self) {
+    fn start_watch(&mut self, mode: WatchMode) {
         if self.runner.busy.swap(true, Ordering::AcqRel) {
             self.push("market watch: already busy — wait for the current action");
             return;
@@ -459,6 +469,7 @@ impl LittleOilGui {
                 ..Default::default()
             })),
             running: Arc::new(AtomicBool::new(true)),
+            mode,
         };
         let (ctl, status, running) = (
             Arc::clone(&handle.ctl),
@@ -474,7 +485,11 @@ impl LittleOilGui {
                 let reader = crate::market_watch::ocr::OcrReader::load(cfg.ocr_scale)?;
                 let out_dir = crate::market_watch::output_dir()?;
                 let ctx = runner.ctx.clone();
-                crate::market_watch::run(&runner.app, &reader, &out_dir, &ctl, &status, &|| {
+                let run = match mode {
+                    WatchMode::Record => crate::market_watch::record::run,
+                    WatchMode::List => crate::market_watch::run,
+                };
+                run(&runner.app, &reader, &out_dir, &ctl, &status, &|| {
                     ctx.request_repaint()
                 })
             })();
@@ -516,6 +531,10 @@ impl LittleOilGui {
             .as_ref()
             .is_some_and(|w| w.running.load(Ordering::Acquire));
         let status = self.watch.as_ref().map(|w| w.status.lock().clone());
+        let recording = self
+            .watch
+            .as_ref()
+            .is_some_and(|w| w.mode == WatchMode::Record);
         ui.add_space(6.0);
         if running {
             let s = status.clone().unwrap_or_default();
@@ -523,13 +542,18 @@ impl LittleOilGui {
                 ui.label(format!("Market {} of {}", s.index + 1, s.total));
                 ui.label(egui::RichText::new(m.prompt()).heading().strong());
             }
-            ui.label(format!(
-                "Readings here: {} / {} · total: {} · captures: {}",
-                s.readings_here, cfg.readings_per_market, s.readings_total, s.captures
-            ));
+            if recording {
+                ui.label(egui::RichText::new("● Recording").heading().strong());
+                ui.label(format!("Order books saved: {}", s.readings_total));
+            } else {
+                ui.label(format!(
+                    "Readings here: {} / {} · total: {} · captures: {}",
+                    s.readings_here, cfg.readings_per_market, s.readings_total, s.captures
+                ));
+            }
             ui.horizontal(|ui| {
                 if let Some(w) = &self.watch {
-                    if ui.button("Skip market").clicked() {
+                    if !recording && ui.button("Skip market").clicked() {
                         w.ctl.skip.store(true, Ordering::Release);
                     }
                     if ui.button("Stop").clicked() {
@@ -539,17 +563,20 @@ impl LittleOilGui {
             });
         } else {
             let busy = self.runner.busy.load(Ordering::Acquire);
+            let ready = cfg.region.is_some() && !busy;
+            if ui.add_enabled(ready, egui::Button::new("Record")).clicked() {
+                self.start_watch(WatchMode::Record);
+            }
+            ui.label("Saves every order book you hover, in any market, until you press Stop.");
+            ui.add_space(6.0);
             if ui
-                .add_enabled(
-                    cfg.region.is_some() && !busy,
-                    egui::Button::new("Start market watch"),
-                )
+                .add_enabled(ready, egui::Button::new("Start market list"))
                 .clicked()
             {
-                self.start_watch();
+                self.start_watch(WatchMode::List);
             }
             ui.label(format!(
-                "{} markets (edit market_watch.markets in the config):",
+                "Prompts for {} markets (edit market_watch.markets in the config):",
                 cfg.markets.len()
             ));
             for m in &cfg.markets {
@@ -571,7 +598,10 @@ impl LittleOilGui {
         }
         if let Ok(dir) = crate::market_watch::output_dir() {
             ui.add_space(6.0);
-            ui.weak(format!("Log: {}", dir.join("readings.jsonl").display()));
+            ui.weak(format!(
+                "Logs: {} (Record), readings.jsonl (market list)",
+                dir.join("books.jsonl").display()
+            ));
         }
     }
 

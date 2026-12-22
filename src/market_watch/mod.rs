@@ -9,6 +9,9 @@
 //! a book still showing the previous market is logged but not credited. After
 //! `readings_per_market` credited readings the next market is prompted.
 //!
+//! [`record`] is the mode without a market list: it logs every order book the
+//! player opens.
+//!
 //! This feature only reads the screen. It never moves the pointer, clicks or
 //! presses keys.
 //!
@@ -16,8 +19,10 @@
 //! directory, with the captured frame saved next to it (`frames/<ms>.png`) so
 //! the parser can be re-run on real captures (`little_oil market-watch read`).
 
+mod names;
 pub(crate) mod ocr;
 pub(crate) mod parse;
+pub(crate) mod record;
 
 use crate::ScreenRegion;
 use crate::app::App;
@@ -168,7 +173,8 @@ pub(crate) struct Reading {
     pub ocr: FrameText,
 }
 
-/// Downsampled greyscale picture of a frame, for change detection.
+/// Downsampled greyscale picture of a frame, to tell whether it holds still.
+/// Too coarse to tell two order books apart: see [`Pixels`].
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Fingerprint(Vec<u8>);
 
@@ -197,8 +203,8 @@ impl Fingerprint {
         )
     }
 
-    /// Mean absolute difference per cell is at most 2 of 255: compression
-    /// noise and a blinking caret, not a new book.
+    /// Mean absolute difference per cell is at most 2 of 255: nothing is
+    /// opening, closing or fading.
     pub(crate) fn same_as(&self, other: &Self) -> bool {
         let diff: u64 = self
             .0
@@ -210,6 +216,60 @@ impl Fingerprint {
     }
 }
 
+/// The brightness of every pixel of a frame, or of the part that matters, to
+/// tell whether there is something new to read. The books of two markets
+/// differ in a few digits; in a real recording that moved [`Fingerprint`] by
+/// only 0.6 to 1.4 of 255.
+pub(crate) struct Pixels {
+    /// `(x0, y0, x1, y1)` in frame pixels.
+    area: (usize, usize, usize, usize),
+    size: (usize, usize),
+    luma: Vec<u8>,
+}
+
+impl Pixels {
+    /// Changed pixels that make a change; one digit is about 40.
+    const CHANGED: usize = 12;
+
+    /// `area` as `(x0, y0, x1, y1)`; the whole frame without one, or when
+    /// it lies outside the frame.
+    pub(crate) fn of(frame: &ScreenshotData, area: Option<(i32, i32, i32, i32)>) -> Self {
+        let (w, h) = (frame.width, frame.height);
+        let clip = |v: i32, max: usize| (v.max(0) as usize).min(max);
+        let area = area
+            .map(|(x0, y0, x1, y1)| (clip(x0, w), clip(y0, h), clip(x1, w), clip(y1, h)))
+            .filter(|(x0, y0, x1, y1)| x0 < x1 && y0 < y1)
+            .unwrap_or((0, 0, w, h));
+        Self {
+            area,
+            size: (w, h),
+            luma: Self::luma(frame, area).collect(),
+        }
+    }
+
+    fn luma(
+        frame: &ScreenshotData,
+        (x0, y0, x1, y1): (usize, usize, usize, usize),
+    ) -> impl Iterator<Item = u8> {
+        (y0..y1).flat_map(move |y| {
+            (x0..x1).map(move |x| {
+                let p = &frame.pixels[(y * frame.width + x) * 4..];
+                ((299 * p[0] as u32 + 587 * p[1] as u32 + 114 * p[2] as u32) / 1000) as u8
+            })
+        })
+    }
+
+    /// Whether `frame` shows something else in this area.
+    pub(crate) fn changed(&self, frame: &ScreenshotData) -> bool {
+        self.size != (frame.width, frame.height)
+            || Self::luma(frame, self.area)
+                .zip(&self.luma)
+                .filter(|(a, b)| a.abs_diff(**b) > 32)
+                .nth(Self::CHANGED - 1)
+                .is_some()
+    }
+}
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -217,21 +277,27 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Save a frame as `frames/<ts_ms>.png`; returns that path relative to
+/// `out_dir`.
+fn save_frame(out_dir: &Path, frame: &ScreenshotData, ts_ms: u64) -> anyhow::Result<String> {
+    let rel = format!("frames/{ts_ms}.png");
+    let path = out_dir.join(&rel);
+    std::fs::create_dir_all(path.parent().expect("frames/ has a parent"))?;
+    frame
+        .save_png(&path)
+        .with_context(|| format!("saving {}", path.display()))?;
+    Ok(rel)
+}
+
 /// Append one reading to `out_dir/readings.jsonl`, saving its frame first.
 fn log_reading(
     out_dir: &Path,
     frame: &ScreenshotData,
-    save_frame: bool,
+    keep_frame: bool,
     mut reading: Reading,
 ) -> anyhow::Result<()> {
-    if save_frame {
-        let rel = format!("frames/{}.png", reading.ts_ms);
-        let path = out_dir.join(&rel);
-        std::fs::create_dir_all(path.parent().expect("frames/ has a parent"))?;
-        frame
-            .save_png(&path)
-            .with_context(|| format!("saving {}", path.display()))?;
-        reading.frame = Some(rel);
+    if keep_frame {
+        reading.frame = Some(save_frame(out_dir, frame, reading.ts_ms)?);
     }
     let path = out_dir.join("readings.jsonl");
     let mut f = std::fs::OpenOptions::new()
@@ -243,14 +309,17 @@ fn log_reading(
     Ok(())
 }
 
+/// The region to capture.
+fn check_region(cfg: &MarketWatchSettings) -> anyhow::Result<ScreenRegion> {
+    cfg.region.context(
+        "Market watch region not set — run: little_oil set-region market \
+         (or pick \"Market order book\" in the GUI Calibrate tab)",
+    )
+}
+
 /// The region to capture, or why the watch cannot start.
 fn check_ready(cfg: &MarketWatchSettings) -> anyhow::Result<ScreenRegion> {
-    let Some(region) = cfg.region else {
-        bail!(
-            "Market watch region not set — run: little_oil set-region market \
-             (or pick \"Market order book\" in the GUI Calibrate tab)"
-        );
-    };
+    let region = check_region(cfg)?;
     if cfg.markets.is_empty() {
         bail!("No markets to watch — add some to market_watch.markets in the config");
     }
@@ -284,7 +353,7 @@ pub(crate) fn run(
 
     // Kept across markets: after the prompt moves on, the previous market's
     // book is usually still on screen and needs no second read.
-    let mut last_read: Option<Fingerprint> = None;
+    let mut last_read: Option<Pixels> = None;
     for (index, market) in cfg.markets.iter().enumerate() {
         update(&|s| {
             s.index = index;
@@ -312,13 +381,15 @@ pub(crate) fn run(
                 Some(p) if p.same_as(&fp) => still + 1,
                 _ => 0,
             };
-            previous = Some(fp.clone());
+            previous = Some(fp);
             update(&|s| s.captures += 1);
 
-            let fresh = last_read.as_ref().is_none_or(|l| !l.same_as(&fp));
+            let fresh = last_read.as_ref().is_none_or(|l| l.changed(&frame));
             if still >= cfg.settle_frames && fresh {
-                last_read = Some(fp);
                 let text = reader.read(&frame)?;
+                // With a tooltip open, only a change in it is worth a read.
+                let tooltip = parse::tooltip_columns(&text.plain).map(|c| c.bounds());
+                last_read = Some(Pixels::of(&frame, tooltip));
                 match parse::parse(&text) {
                     Some(book) if book.has_levels() => {
                         let verified = parse::mentions(&text, &market.want)
@@ -403,6 +474,38 @@ pub(crate) fn run_cli(app: &App) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `little_oil market-watch record`: log every hovered order book until
+/// interrupted.
+pub(crate) fn record_cli(app: &App) -> anyhow::Result<()> {
+    let cfg = app.settings.read().market_watch.clone();
+    check_region(&cfg)?;
+    println!("Loading OCR models (the first run downloads ~12 MB)…");
+    let reader = ocr::OcrReader::load(cfg.ocr_scale)?;
+    let out_dir = output_dir()?;
+    println!(
+        "Recording to {} — Ctrl-C stops",
+        out_dir.join("books.jsonl").display()
+    );
+    let status = Mutex::new(Status::default());
+    let shown = Mutex::new(Status::default());
+    let print = || {
+        let s = status.lock().clone();
+        let mut prev = shown.lock();
+        if s.readings_total != prev.readings_total
+            && let Some(last) = &s.last
+        {
+            println!("  {last}");
+        }
+        if s.note != prev.note
+            && let Some(note) = &s.note
+        {
+            println!("{note}");
+        }
+        *prev = s;
+    };
+    record::run(app, &reader, &out_dir, &Control::default(), &status, &print)
+}
+
 /// `little_oil market-watch read <png>…`: OCR and parse saved frames or
 /// screenshots and print the result as JSON. For tuning the parser.
 pub(crate) fn read_files(app: &App, files: &[PathBuf]) -> anyhow::Result<()> {
@@ -484,6 +587,19 @@ mod tests {
     fn identical_frames_match_and_a_moved_block_does_not() {
         assert!(Fingerprint::of(&frame(0)).same_as(&Fingerprint::of(&frame(0))));
         assert!(!Fingerprint::of(&frame(0)).same_as(&Fingerprint::of(&frame(40))));
+    }
+
+    #[test]
+    fn a_few_changed_digits_are_something_new_to_read() {
+        // Another market's book moves the coarse picture less than its
+        // threshold; it must still be read.
+        let mut other = frame(0);
+        fill_rect(&mut other, 40, 40, 4, 8, 0xF0E0C0FF);
+        assert!(Fingerprint::of(&frame(0)).same_as(&Fingerprint::of(&other)));
+        assert!(Pixels::of(&frame(0), None).changed(&other));
+        assert!(!Pixels::of(&frame(0), None).changed(&frame(0)));
+        // Outside the watched area it does not matter.
+        assert!(!Pixels::of(&frame(0), Some((0, 0, 30, 30))).changed(&other));
     }
 
     #[test]
