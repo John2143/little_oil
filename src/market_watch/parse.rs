@@ -80,6 +80,11 @@ pub(crate) struct Level {
     /// The `<`/`>` row: total stock past the listed levels, `ratio` being
     /// where it starts.
     pub beyond: bool,
+    /// Position in its table, 0 being the best price, when OCR found the
+    /// Ratio/Stock column headings to measure from. A table with no level at
+    /// row 0 lost its best price to an unread row: the next level is not it.
+    #[serde(default)]
+    pub row: Option<u32>,
 }
 
 /// The parsed tooltip.
@@ -143,14 +148,24 @@ pub(crate) fn parse(text: &FrameText) -> Option<Book> {
     let tol = row_tolerance(text);
 
     let mut book = Book::default();
-    for (section, levels, ascending) in [
+    let sections = [
         (&geometry.available, &mut book.available, true),
         (&geometry.competing, &mut book.competing, false),
-    ] {
-        let Some(section) = section else { continue };
-        let plain = rows(&text.plain, section, tol);
-        let inverted = rows(&text.inverted, section, tol);
-        for (p, i) in pair_rows(&plain, &inverted, tol) {
+    ];
+    let raw: Vec<_> = sections
+        .iter()
+        .map(|(section, _, _)| {
+            section
+                .as_ref()
+                .map(|s| (rows(&text.plain, s, tol), rows(&text.inverted, s, tol)))
+        })
+        .collect();
+    let pitch = row_pitch(raw.iter().flatten().map(|(p, i)| pair_rows(p, i, tol)), tol);
+    for ((section, levels, ascending), raw) in sections.into_iter().zip(&raw) {
+        let (Some(section), Some((plain, inverted))) = (section, raw) else {
+            continue;
+        };
+        for (p, i) in pair_rows(plain, inverted, tol) {
             // A word spanning both columns ("1:27.4050") cannot be split
             // safely, so that pass gives the row no values.
             let readable = |r: &&RawRow| !r.merged;
@@ -164,16 +179,21 @@ pub(crate) fn parse(text: &FrameText) -> Option<Book> {
                 pr.and_then(|r| parse_stock(&r.stock)),
             );
             let seen = || [p, i].into_iter().flatten();
+            let cy = seen().map(|r| r.cy).min().expect("a pair has a row");
+            let row = row_index(section, pitch, cy);
             match (ratio, stock) {
                 (Some(ratio), Some(stock)) => levels.push(Level {
                     ratio,
                     stock,
-                    beyond: seen().any(|r| r.beyond_mark),
+                    beyond: seen().any(|r| r.beyond_mark) || row == Some(BEYOND_ROW),
+                    row: row.and_then(|r| u32::try_from(r).ok()),
                 }),
                 // Stray glyphs from the background (a lone "T" or "1") are not
-                // a row; a row has digits in both columns in some pass.
-                _ if seen().any(|r| r.has_digits_left())
-                    && seen().any(|r| r.has_digits_right()) =>
+                // a row; a row has a ratio, or digits in both columns, in
+                // some pass. A ratio whose small stock ("4") went unseen is.
+                _ if ratio.is_some()
+                    || (seen().any(|r| r.has_digits_left())
+                        && seen().any(|r| r.has_digits_right())) =>
                 {
                     book.unparsed_rows += 1
                 }
@@ -197,6 +217,41 @@ pub(crate) fn parse(text: &FrameText) -> Option<Book> {
         });
     }
     Some(book)
+}
+
+/// Row index of the past-the-list row: every capture so far shows five price
+/// levels and then it, and OCR does not always see its `<`/`>` arrow.
+const BEYOND_ROW: i32 = 5;
+
+/// The y distance between table rows: the median gap between consecutive
+/// rows of a table. A missed row doubles one gap, which the median rides
+/// out while most rows are seen.
+fn row_pitch<'a>(
+    tables: impl Iterator<Item = Vec<(Option<&'a RawRow>, Option<&'a RawRow>)>>,
+    tol: i32,
+) -> Option<i32> {
+    let mut gaps: Vec<i32> = tables
+        .flat_map(|pairs| {
+            let cys: Vec<i32> = pairs
+                .iter()
+                .filter_map(|(p, i)| p.or(*i).map(|r| r.cy))
+                .collect();
+            cys.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>()
+        })
+        .filter(|&g| g > tol)
+        .collect();
+    if gaps.len() < 3 {
+        return None;
+    }
+    gaps.sort_unstable();
+    Some(gaps[gaps.len() / 2])
+}
+
+/// Which row of its table (0 = first) a row centred at `cy` is: row k sits
+/// k + 1 pitches below the Ratio/Stock column headings.
+fn row_index(section: &Section, pitch: Option<i32>, cy: i32) -> Option<i32> {
+    let (header, pitch) = (section.header_cy?, pitch?);
+    Some(((cy - header) as f64 / pitch as f64 - 1.0).round() as i32)
 }
 
 /// The value both passes read, or the one only one of them read. Passes that
@@ -281,6 +336,8 @@ struct Section {
     right: i32,
     /// Words centred left of this x are ratio text, right of it stock.
     split_x: i32,
+    /// y centre of the Ratio/Stock column headings, when OCR found them.
+    header_cy: Option<i32>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -390,12 +447,15 @@ fn find_geometry(lines: &[Line]) -> Option<Geometry> {
         let right = stock.map_or(anchor.x + anchor.w, |s| {
             (s.x + s.w).max(anchor.x + anchor.w)
         }) + margin;
+        let headers: Vec<i32> = stock.into_iter().chain(ratio).map(Word::cy).collect();
         let section = Section {
             top: header_bottom,
             bottom,
             left,
             right,
             split_x,
+            header_cy: (!headers.is_empty())
+                .then(|| headers.iter().sum::<i32>() / headers.len() as i32),
         };
         (section, sure)
     };
@@ -817,23 +877,24 @@ pub(crate) mod tests {
     #[test]
     fn the_reference_tooltip_parses_into_both_tables() {
         let book = parse(&reference_text()).expect("headings are visible");
-        let lv = |a: f64, b: f64, stock: u64| Level {
+        let lv = |a: f64, b: f64, stock: u64, row: u32| Level {
             ratio: [a, b],
             stock,
             beyond: false,
+            row: Some(row),
         };
         assert_eq!(book.market_ratio, Some([1.0, 4.0]));
         assert_eq!(
             book.available,
-            vec![lv(1.0, 4.0, 64), lv(1.0, 5.0, 2), lv(1.0, 10.0, 1)]
+            vec![lv(1.0, 4.0, 64, 0), lv(1.0, 5.0, 2, 1), lv(1.0, 10.0, 1, 2)]
         );
         assert_eq!(
             book.competing,
             vec![
-                lv(1.0, 1.0, 699),
-                lv(2.0, 1.0, 14),
-                lv(2.5, 1.0, 2),
-                lv(3.0, 1.0, 1)
+                lv(1.0, 1.0, 699, 0),
+                lv(2.0, 1.0, 14, 1),
+                lv(2.5, 1.0, 2, 2),
+                lv(3.0, 1.0, 1, 3)
             ]
         );
         assert_eq!(book.unparsed_rows, 0);
@@ -850,6 +911,22 @@ pub(crate) mod tests {
         text.inverted.retain(|l| l.text != "3:1");
         let book = parse(&text).unwrap();
         assert_eq!(book.competing.len(), 3);
+        assert_eq!(book.unparsed_rows, 1);
+    }
+
+    #[test]
+    fn a_ratio_whose_stock_went_unseen_is_counted() {
+        let mut text = reference_text();
+        // A one-digit stock ("2") missed by OCR: the row still has a ratio.
+        let row = text
+            .plain
+            .iter_mut()
+            .find(|l| l.words[0].text == "185")
+            .unwrap();
+        row.words.retain(|w| w.text != "2");
+        let book = parse(&text).unwrap();
+        assert_eq!(book.available.len(), 2);
+        assert_eq!(book.available[1].row, Some(2));
         assert_eq!(book.unparsed_rows, 1);
     }
 
@@ -948,6 +1025,7 @@ pub(crate) mod tests {
                 ratio: [1.0, 4.0],
                 stock: 64,
                 beyond: false,
+                row: Some(0),
             }
         );
         assert_eq!(book.unparsed_rows, 0);
@@ -981,6 +1059,7 @@ pub(crate) mod tests {
                 ratio: [1.0, 10.0],
                 stock: 15120,
                 beyond: true,
+                row: Some(3),
             })
         );
         assert!(book.available[..3].iter().all(|l| !l.beyond));
@@ -1021,6 +1100,7 @@ pub(crate) mod tests {
             ratio: [1.0, b],
             stock: 1,
             beyond: false,
+            row: None,
         };
         let rights = |ls: &[Level]| ls.iter().map(|l| l.ratio[1]).collect::<Vec<_>>();
         // "1 : 27.36" read as 2736 among the competing bids.
@@ -1047,36 +1127,154 @@ pub(crate) mod tests {
         assert_eq!(in_order(vec![], true), vec![]);
     }
 
-    /// What the Divine Orb / Chaos Orb tooltip in the user's 2453×1439
-    /// capture shows.
-    fn divine_chaos_truth() -> (Vec<Level>, Vec<Level>) {
-        let lv = |b: f64, stock: u64, beyond: bool| Level {
-            ratio: [1.0, b],
-            stock,
-            beyond,
+    /// What a tooltip shows: five `1 : price` levels and the past-the-list
+    /// row (at the fifth level's price) for each table.
+    fn truth(available: [(f64, u64); 6], competing: [(f64, u64); 6]) -> (Vec<Level>, Vec<Level>) {
+        let table = |rows: [(f64, u64); 6]| {
+            rows.iter()
+                .enumerate()
+                .map(|(i, &(b, stock))| Level {
+                    ratio: [1.0, b],
+                    stock,
+                    beyond: i == 5,
+                    row: Some(i as u32),
+                })
+                .collect()
         };
-        (
-            vec![
-                lv(27.40, 50, false),
-                lv(27.44, 18, false),
-                lv(27.50, 66, false),
-                lv(27.57, 56, false),
-                lv(27.60, 25, false),
-                lv(27.60, 15_120, true),
+        (table(available), table(competing))
+    }
+
+    /// Divine Orb for Chaos Orb, the user's 2453×1439 capture.
+    fn divine_chaos_truth() -> (Vec<Level>, Vec<Level>) {
+        truth(
+            [
+                (27.40, 50),
+                (27.44, 18),
+                (27.50, 66),
+                (27.57, 56),
+                (27.60, 25),
+                (27.60, 15_120),
             ],
-            vec![
-                lv(27.40, 2_000, false),
-                lv(27.38, 1_533, false),
-                lv(27.37, 1_177, false),
-                lv(27.36, 903, false),
-                lv(27.36, 684, false),
-                lv(27.36, 1_431_668, true),
+            [
+                (27.40, 2_000),
+                (27.38, 1_533),
+                (27.37, 1_177),
+                (27.36, 903),
+                (27.36, 684),
+                (27.36, 1_431_668),
             ],
         )
     }
 
     fn fixture(json: &str) -> Book {
         parse(&serde_json::from_str(json).unwrap()).expect("headings are visible")
+    }
+
+    /// Every level read is exact (`beyond` included), every row is either
+    /// read or counted unread, and at least `min_read` of the 12 are read.
+    fn reads_without_misreads(
+        book: &Book,
+        (available, competing): (Vec<Level>, Vec<Level>),
+        min_read: usize,
+    ) {
+        for (got, truth) in [(&book.available, &available), (&book.competing, &competing)] {
+            for level in got {
+                assert!(truth.contains(level), "misread {level:?}");
+            }
+        }
+        let read = book.available.len() + book.competing.len();
+        assert_eq!(read + book.unparsed_rows as usize, 12);
+        assert!(read >= min_read, "read only {read} of 12");
+    }
+
+    #[test]
+    fn real_captures_of_exalt_markets_misread_nothing() {
+        // Panel-region crops of three more captures at other resolutions,
+        // with whole-number ratios ("1 : 30") and names wrapping onto two
+        // lines.
+        let greater_chaos = truth(
+            [
+                (30.0, 196),
+                (30.42, 24),
+                (30.67, 3),
+                (30.75, 4),
+                (30.86, 7),
+                (30.86, 684),
+            ],
+            [
+                (29.20, 5_840),
+                (29.0, 4_669),
+                (28.50, 6_213),
+                (28.0, 37_212),
+                (27.50, 11_825),
+                (27.50, 71_292),
+            ],
+        );
+        let perfect_transmutation = truth(
+            [
+                (18.0, 2),
+                (20.0, 43),
+                (22.0, 65),
+                (22.50, 14),
+                (22.80, 5),
+                (22.80, 210),
+            ],
+            [
+                (17.0, 102),
+                (16.0, 8_240),
+                (15.50, 2_280),
+                (15.25, 2_928),
+                (15.0, 15),
+                (15.0, 474),
+            ],
+        );
+        let perfect_augmentation = || {
+            truth(
+                [
+                    (56.0, 22),
+                    (57.0, 21),
+                    (57.33, 3),
+                    (58.0, 58),
+                    (58.33, 3),
+                    (58.33, 536),
+                ],
+                [
+                    (55.0, 2_255),
+                    (54.0, 62_856),
+                    (53.0, 265),
+                    (50.0, 3_150),
+                    (45.0, 270),
+                    (45.0, 19_876),
+                ],
+            )
+        };
+        let cases = [
+            (
+                include_str!("testdata/greater_chaos_exalted_region.json"),
+                greater_chaos,
+                11,
+            ),
+            (
+                include_str!("testdata/perfect_transmutation_exalted_region.json"),
+                perfect_transmutation,
+                11,
+            ),
+            (
+                include_str!("testdata/perfect_augmentation_exalted_region.json"),
+                perfect_augmentation(),
+                10,
+            ),
+            // Full screen; OCR misses the arrow of the past-the-list row, so
+            // only its position marks it.
+            (
+                include_str!("testdata/perfect_augmentation_exalted_fullscreen.json"),
+                perfect_augmentation(),
+                9,
+            ),
+        ];
+        for (json, truth, min_read) in cases {
+            reads_without_misreads(&fixture(json), truth, min_read);
+        }
     }
 
     #[test]
@@ -1096,15 +1294,7 @@ pub(crate) mod tests {
         // The whole 2453×1439 screen, HUD and all: OCR is worse at this size,
         // and the rows it garbles must be counted, not guessed.
         let book = fixture(include_str!("testdata/divine_chaos_fullscreen.json"));
-        let (available, competing) = divine_chaos_truth();
-        for (got, truth) in [(&book.available, &available), (&book.competing, &competing)] {
-            for level in got {
-                assert!(truth.contains(level), "misread {level:?}");
-            }
-        }
-        let read = book.available.len() + book.competing.len();
-        assert_eq!(read + book.unparsed_rows as usize, 12);
-        assert!(read >= 9, "read only {read} of 12");
+        reads_without_misreads(&book, divine_chaos_truth(), 9);
     }
 
     #[test]

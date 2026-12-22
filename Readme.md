@@ -363,12 +363,14 @@ live account.
 Readings are appended to `$XDG_CONFIG_HOME/little_oil/market_watch/readings.jsonl`,
 one JSON object per line: `ts_ms`, `market` (`want`/`have`), `verified`,
 `book` (`market_ratio`, `available` and `competing` as `{ratio: [left,
-right], stock, beyond}` levels as shown, `unparsed_rows`), `frame` (the saved
-PNG, relative to that directory) and `ocr` (the raw text of both OCR passes).
-The last row of a table, marked `<` or `>` in game, totals the stock past the
-listed levels; it has `beyond: true`. A row that could not be read, or whose
+right], stock, beyond, row}` levels as shown, `unparsed_rows`), `frame` (the
+saved PNG, relative to that directory) and `ocr` (the raw text of both OCR
+passes). The tooltip lists five price levels per table, then a row marked `<`
+or `>` that totals the stock past them; it has `beyond: true`. `row` is the
+level's position in its table (0 = best price, 5 = the beyond row), or null
+when OCR missed the column headings. A row that could not be read, or whose
 ratio is out of the table's price order, is counted in `unparsed_rows`, never
-guessed.
+guessed, so a table without a `row: 0` level has lost its best price.
 
 `little_oil market-watch read frames/*.png` re-runs OCR and parsing on saved
 frames or your own screenshots (crop them to the panel first), for tuning
