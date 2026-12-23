@@ -383,10 +383,13 @@ no_focus [app_id="little_oil_next"]
 ```
 
 **Upload.** With `market_watch.league` and `market_watch.upload_url` set (both
-in the Market tab; empty by default), books are sent to that big_oil server
-while recording, and its busiest markets join the suggestions. The server may
-publish them. Only books with both names are sent, each under the league that
-was set when it was recorded; books recorded with no league set stay local.
+in the Market tab; empty by default), books are sent while recording to the
+server at that address (`https://big-oil-orderbook.john2143.com` for the
+public big_oil site, which publishes them after 15 minutes), and its busiest
+markets join the suggestions. Uploads are anonymous: the server checks each
+book's shape, but anyone can send books, so they are not a trusted record.
+Only books with both names are sent, each under the league that was set when
+it was recorded; books recorded with no league set stay local.
 `uploaded.json` remembers how far `books.jsonl` was sent, so books recorded
 offline go out in the next session. Books the server rejects are listed in
 `rejected.jsonl` with the reason.

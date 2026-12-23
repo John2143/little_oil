@@ -590,9 +590,20 @@ impl LittleOilGui {
         egui::Grid::new("upload_grid")
             .num_columns(2)
             .show(ui, |ui| {
-                for (label, value) in [("League:", &mut league), ("Upload to:", &mut url)] {
+                for (label, hint, value) in [
+                    ("League:", "Conquerors of Wraeclast", &mut league),
+                    (
+                        "Upload to:",
+                        "https://big-oil-orderbook.john2143.com",
+                        &mut url,
+                    ),
+                ] {
                     ui.label(label);
-                    let field = ui.add(egui::TextEdit::singleline(value).desired_width(320.0));
+                    let field = ui.add(
+                        egui::TextEdit::singleline(value)
+                            .hint_text(hint)
+                            .desired_width(320.0),
+                    );
                     if field.changed() {
                         let mut s = self.app.settings.write();
                         match label {
@@ -605,8 +616,9 @@ impl LittleOilGui {
                 }
             });
         ui.weak(
-            "With both filled in, recorded books are sent to that big_oil server, which may \
-             publish them. Leave the address empty to keep them on this computer.",
+            "With both filled in, recorded books are sent to that server, which publishes them \
+             15 minutes later. Uploads are anonymous: anyone can send books. Leave the address \
+             empty to keep them on this computer.",
         );
         if done && let Err(e) = self.app.save_settings() {
             self.push(format!("config write failed: {e:#}"));
