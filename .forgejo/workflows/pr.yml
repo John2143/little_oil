@@ -1,0 +1,19 @@
+# Pull requests are checked here. Pushes and tags are built on GitHub from the mirror
+# (.github/workflows), because those builds need GitHub's Windows runners.
+name: pr
+on:
+  pull_request:
+
+concurrency:
+  group: "pr-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # A fork's code must not run on the self-hosted runner.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, nixos]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: nix build -L --no-link
