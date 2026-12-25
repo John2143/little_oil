@@ -5,7 +5,8 @@
 //! books.jsonl is the queue: `uploaded.json` holds how much of it was dealt
 //! with, so an interrupted or offline session continues next time. The server
 //! ignores a book it already has, so sending one twice is harmless. Books
-//! without both names, or recorded with no league set, stay local.
+//! without both names, or recorded with no league set, stay local, and so do
+//! derived ones: the server turns a book around itself.
 
 use super::{MarketWatchSettings, Status, WatchMarket, next};
 use anyhow::Context;
@@ -172,7 +173,9 @@ fn next_batch(text: &[u8]) -> Batch {
         if !line.ends_with(b"\n") {
             break;
         }
-        let book = serde_json::from_slice::<Value>(line).ok();
+        let book = serde_json::from_slice::<Value>(line)
+            .ok()
+            .filter(|b| b["derived"] != true);
         if let Some(mut book) = book
             && let Some(Value::String(league)) =
                 book.as_object_mut().and_then(|b| b.remove("league"))
@@ -427,6 +430,23 @@ mod tests {
         assert_eq!(second.league, "B");
         assert_eq!(ids(&json!(second.books)), ["3"]);
         assert_eq!(next_batch(&rest[second.used..]).used, 0);
+    }
+
+    #[test]
+    fn derived_books_stay_local_but_count_as_dealt_with() {
+        let derived = |id: &str| {
+            let line = line(id, r#""A""#, r#""Divine Orb""#);
+            line.replacen('{', r#"{"derived":true,"#, 1)
+        };
+        let shown = |id: &str| line(id, r#""Divine Orb""#, r#""A""#);
+        let text = [shown("1"), derived("2"), shown("3"), derived("4")].concat();
+        let batch = next_batch(text.as_bytes());
+        let ids: Vec<_> = batch.books.iter().map(|b| &b["id"]).collect();
+        assert_eq!(ids, ["1", "3"]);
+        assert_eq!(batch.used, text.len());
+
+        let batch = next_batch(derived("5").as_bytes());
+        assert_eq!((batch.books.len(), batch.used), (0, derived("5").len()));
     }
 
     #[test]

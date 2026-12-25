@@ -8,7 +8,8 @@
 //! A picture with a book is read [`MIN_READS`]–[`MAX_READS`] times, each time
 //! cut by a few more pixels: OCR of the same pixels repeats its mistakes,
 //! while a shifted cut makes different ones, so the reads can outvote them
-//! ([`Tally`]). Each book becomes one line of `books.jsonl`.
+//! ([`Tally`]). Each book becomes two lines of `books.jsonl`: as shown, and
+//! derived from it, as the game shows it with I Want and I Have swapped.
 //!
 //! Like the rest of market watch this only reads the screen.
 
@@ -56,6 +57,13 @@ impl Pair {
         Self { want, have }
     }
 
+    fn reversed(&self) -> Self {
+        Self {
+            want: self.have.clone(),
+            have: self.want.clone(),
+        }
+    }
+
     /// The market, when both names are known.
     pub(super) fn named(self) -> Option<WatchMarket> {
         Some(WatchMarket {
@@ -83,6 +91,9 @@ pub(crate) struct Recorded {
     pub reads: u32,
     /// PNG of that first frame, relative to the output directory.
     pub frame: Option<String>,
+    /// Not seen on screen: the line before it with I Want and I Have swapped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub derived: bool,
 }
 
 /// Votes of several reads of one book.
@@ -92,22 +103,28 @@ struct Tally {
     attempts: usize,
     /// Reads that found the tables.
     reads: u32,
-    names: [BTreeMap<&'static str, u32>; 2],
+    names: [BTreeMap<String, u32>; 2],
     /// Votes per (competing table?, row).
     rows: BTreeMap<(bool, u32), Vec<(Level, u32)>>,
     /// Rows each read saw, read or not.
     totals: Vec<u32>,
+    /// Reads that found the game saying a side is empty: available, competing.
+    empty_votes: [u32; 2],
 }
 
-/// The value with more votes than any other, if it has enough: one vote will
-/// do while there are fewer than three reads, then two.
+/// Votes a value needs: one will do while there are fewer than three reads,
+/// then two.
+fn needed(reads: u32) -> u32 {
+    if reads >= 3 { 2 } else { 1 }
+}
+
+/// The value with more votes than any other, if it has as many as [`needed`].
 fn winner<T>(votes: impl IntoIterator<Item = (T, u32)>, reads: u32) -> Option<T> {
     let mut votes: Vec<(T, u32)> = votes.into_iter().collect();
     votes.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
     let runner_up = votes.get(1).map_or(0, |(_, n)| *n);
     let (value, n) = votes.into_iter().next()?;
-    let needed = if reads >= 3 { 2 } else { 1 };
-    (n >= needed && n > runner_up).then_some(value)
+    (n >= needed(reads) && n > runner_up).then_some(value)
 }
 
 fn sides(book: &Book) -> [(bool, &[Level]); 2] {
@@ -115,13 +132,15 @@ fn sides(book: &Book) -> [(bool, &[Level]); 2] {
 }
 
 impl Tally {
-    fn add(&mut self, text: &FrameText, book: &Book) {
+    fn add(&mut self, pair: &Pair, book: &Book) {
         self.reads += 1;
-        for (votes, name) in self.names.iter_mut().zip(names::read_pair(text)) {
+        for (votes, name) in self.names.iter_mut().zip([&pair.want, &pair.have]) {
             if let Some(name) = name {
-                *votes.entry(name).or_default() += 1;
+                *votes.entry(name.clone()).or_default() += 1;
             }
         }
+        self.empty_votes[0] += u32::from(book.available_empty);
+        self.empty_votes[1] += u32::from(book.competing_empty);
         let mut total = book.unparsed_rows;
         for (competing, levels) in sides(book) {
             total += levels.len() as u32;
@@ -140,9 +159,22 @@ impl Tally {
 
     fn pair(&self) -> Pair {
         let [want, have] = [0, 1].map(|i| {
-            winner(self.names[i].iter().map(|(k, n)| (*k, *n)), self.reads).map(str::to_string)
+            winner(
+                self.names[i].iter().map(|(k, n)| (k.clone(), *n)),
+                self.reads,
+            )
         });
         Pair { want, have }
+    }
+
+    /// `pair` and `book` the way round the tallied book is, when they can be
+    /// another look at it: as they are, or with I Want and I Have swapped.
+    fn aligned(&self, pair: Pair, book: Book) -> Option<(Pair, Book)> {
+        if self.fits(&pair, &book) {
+            return Some((pair, book));
+        }
+        let (pair, book) = (pair.reversed(), book.reversed());
+        self.fits(&pair, &book).then_some((pair, book))
     }
 
     /// Whether `pair` and `book` can be another look at the tallied book:
@@ -157,6 +189,13 @@ impl Tally {
                 Some(n) => votes.is_empty() || votes.contains_key(n.as_str()),
                 None => true,
             });
+        if !book.has_levels() {
+            let own = self.book();
+            return names_fit
+                && !own.has_levels()
+                && (book.available_empty, book.competing_empty)
+                    == (own.available_empty, own.competing_empty);
+        }
         let mut agree = 0;
         let mut differ = 0;
         for (competing, levels) in sides(book) {
@@ -185,6 +224,9 @@ impl Tally {
         }
         book.available = parse::in_order(book.available, true);
         book.competing = parse::in_order(book.competing, false);
+        let empty = |votes: u32| votes >= needed(self.reads);
+        book.available_empty = book.available.is_empty() && empty(self.empty_votes[0]);
+        book.competing_empty = book.competing.is_empty() && empty(self.empty_votes[1]);
         // The row count most reads agree on, less the rows that made it.
         let read = (book.available.len() + book.competing.len()) as u32;
         let mut totals: BTreeMap<u32, u32> = BTreeMap::new();
@@ -208,8 +250,8 @@ impl Tally {
     fn read(&mut self, reader: &dyn Reader, frame: &ScreenshotData) -> anyhow::Result<()> {
         let text = reader.read(&cut(frame, CUTS[self.attempts]))?;
         self.attempts += 1;
-        if let Some(book) = parse::parse(&text).filter(Book::has_levels) {
-            self.add(&text, &book);
+        if let Some(book) = parse::parse(&text).filter(Book::known) {
+            self.add(&Pair::of(&text), &book);
         }
         Ok(())
     }
@@ -333,19 +375,23 @@ fn record(
         let mut saved: Option<Open> = None;
         let mut save = |open: Open| -> anyhow::Result<()> {
             // One failed read mid-hover ends a book; the rest of the hover
-            // shows it again.
+            // shows it again. Swapping I Want and I Have shows the book that
+            // was derived from it.
             if let Some(last) = &saved
                 && open.first.ts_ms.saturating_sub(last.first.ts_ms) < SAME_BOOK_MS
-                && last.tally.fits(&open.tally.pair(), &open.tally.book())
+                && last
+                    .tally
+                    .aligned(open.tally.pair(), open.tally.book())
+                    .is_some()
             {
                 return Ok(());
             }
             let named = open.tally.pair().named().is_some();
-            if let Some(line) = append(out_dir, cfg, &open)? {
+            if let Some((line, written)) = append(out_dir, cfg, &open)? {
                 // Nobody listens while uploading is off.
                 let _ = saved_one.send(());
                 update(&|s| {
-                    s.readings_total += 1;
+                    s.readings_total += written;
                     s.last = Some(line.clone());
                     s.note = Some(
                         match named {
@@ -369,7 +415,7 @@ fn record(
                 text = reader.read(&cut(&scene.frame, CUTS[attempts]))?;
                 attempts += 1;
             }
-            let Some(book) = parse::parse(&text).filter(Book::has_levels) else {
+            let Some(book) = parse::parse(&text).filter(Book::known) else {
                 if let Some(open) = current.take() {
                     save(open)?;
                 }
@@ -378,11 +424,12 @@ fn record(
             if let Some(c) = parse::tooltip_columns(&text.plain) {
                 *tooltip.lock() = Some(c.bounds());
             }
+            let pair = Pair::of(&text);
             // The cursor moved over the tooltip: one more vote.
             if let Some(open) = &mut current
-                && open.tally.fits(&Pair::of(&text), &book)
+                && let Some((pair, book)) = open.tally.aligned(pair.clone(), book.clone())
             {
-                open.tally.add(&text, &book);
+                open.tally.add(&pair, &book);
                 continue;
             }
             if let Some(open) = current.take() {
@@ -393,13 +440,13 @@ fn record(
                 attempts,
                 ..Tally::default()
             };
-            tally.add(&text, &book);
+            tally.add(&pair, &book);
             while tally.wants_read() {
                 tally.read(reader, &scene.frame)?;
             }
             // Counts now, not once the tooltip closes, so that the player
             // sees the next market while this one is still open.
-            if tally.book().has_levels() {
+            if tally.book().known() {
                 let market = tally.pair().named();
                 update(&|s| match &market {
                     Some(market) => {
@@ -457,15 +504,16 @@ fn capture(
     Ok(())
 }
 
-/// Append `open` to `out_dir/books.jsonl`, saving its frame first. Returns
-/// the line to show, or `None` when no level was read.
+/// Append `open` to `out_dir/books.jsonl`, saving its frame first, and, when
+/// both names are known, the reverse market derived from it. Returns the line
+/// to show and how many books were written, or `None` when nothing was read.
 fn append(
     out_dir: &Path,
     cfg: &MarketWatchSettings,
     open: &Open,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<(String, u64)>> {
     let (book, market) = (open.tally.book(), open.tally.pair());
-    if !book.has_levels() {
+    if !book.known() {
         return Ok(None);
     }
     let name = |n: &Option<String>| n.clone().unwrap_or_else(|| "?".into());
@@ -476,8 +524,9 @@ fn append(
         book.summary()
     );
     let ts_ms = open.first.ts_ms;
+    let id = || format!("{ts_ms}-{:08x}", rand::random::<u32>());
     let recorded = Recorded {
-        id: format!("{ts_ms}-{:08x}", rand::random::<u32>()),
+        id: id(),
         version: env!("CARGO_PKG_VERSION").into(),
         ts_ms,
         market,
@@ -488,15 +537,29 @@ fn append(
             true => Some(super::save_frame(out_dir, &open.first.frame, ts_ms)?),
             false => None,
         },
+        derived: false,
     };
+    let mut lines = serde_json::to_string(&recorded)? + "\n";
+    let mut written = 1;
+    if recorded.market.want.is_some() && recorded.market.have.is_some() {
+        let reverse = Recorded {
+            id: id(),
+            market: recorded.market.reversed(),
+            book: recorded.book.reversed(),
+            derived: true,
+            ..recorded
+        };
+        lines += &(serde_json::to_string(&reverse)? + "\n");
+        written = 2;
+    }
     let path = out_dir.join("books.jsonl");
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
         .with_context(|| format!("opening {}", path.display()))?;
-    writeln!(f, "{}", serde_json::to_string(&recorded)?)?;
-    Ok(Some(line))
+    f.write_all(lines.as_bytes())?;
+    Ok(Some((line, written)))
 }
 
 #[cfg(test)]
@@ -508,6 +571,9 @@ mod tests {
 
     const DIVINE: &str = include_str!("testdata/video_divine_greater_exalted_region.json");
     const CHAOS: &str = include_str!("testdata/video_chaos_greater_exalted_region.json");
+    /// Vaal Orb for Perfect Orb of Augmentation, and with the two swapped.
+    const VAAL: &str = include_str!("testdata/vaal_augmentation_no_competing_region.json");
+    const VAAL_SWAPPED: &str = include_str!("testdata/augmentation_vaal_no_available_region.json");
 
     fn text(json: &str) -> FrameText {
         serde_json::from_str(json).unwrap()
@@ -532,6 +598,23 @@ mod tests {
     const IDLE: u8 = 0;
     const BOOK_A: u8 = 100;
     const BOOK_B: u8 = 200;
+    const ONE_SIDED: u8 = 120;
+    const ONE_SIDED_SWAPPED: u8 = 140;
+    const NO_ORDERS: u8 = 160;
+
+    /// [`VAAL`] with the game saying that the other side is empty as well.
+    fn no_orders() -> FrameText {
+        let mut t = text(VAAL);
+        let said = t.plain.iter().find(|l| l.text.contains("competing"));
+        let mut line = said.unwrap().clone();
+        for w in &mut line.words {
+            if w.text == "competing" {
+                w.text = "available".into();
+            }
+        }
+        t.plain.push(line);
+        t
+    }
 
     struct Queue(std::vec::IntoIter<ScreenshotData>);
     impl Frames for Queue {
@@ -552,6 +635,9 @@ mod tests {
             let mut t = match frame.pixels[0] {
                 BOOK_A => text(DIVINE),
                 BOOK_B => text(CHAOS),
+                ONE_SIDED => text(VAAL),
+                ONE_SIDED_SWAPPED => text(VAAL_SWAPPED),
+                NO_ORDERS => no_orders(),
                 _ => FrameText::default(),
             };
             (self.garble)(*n, &mut t);
@@ -559,12 +645,23 @@ mod tests {
         }
     }
 
+    /// The books as shown, without the derived ones, and the number of reads.
     fn record_all(
         frames: Vec<ScreenshotData>,
         garble: impl Fn(u32, &mut FrameText),
     ) -> (Vec<Recorded>, u32) {
-        let (books, reads, _) = record_with_status(frames, garble);
+        let (mut books, reads, _) = record_with_status(frames, garble);
+        books.retain(|b| !b.derived);
         (books, reads)
+    }
+
+    fn hovers(shown: &[u8]) -> Vec<ScreenshotData> {
+        let hover = |shows: &u8| {
+            (0..6)
+                .map(move |_| frame(*shows, false))
+                .collect::<Vec<_>>()
+        };
+        shown.iter().flat_map(hover).collect()
     }
 
     fn record_with_status(
@@ -610,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn each_hovered_book_is_one_line_named_from_the_screen() {
+    fn each_hovered_book_is_recorded_once_named_from_the_screen() {
         let mut frames = Vec::new();
         for (shows, n) in [(IDLE, 3), (BOOK_A, 20), (IDLE, 5), (BOOK_B, 20), (IDLE, 5)] {
             frames.extend((0..n).map(|_| frame(shows, false)));
@@ -626,6 +723,76 @@ mod tests {
         // Three idle pictures once each, and the reads of two books: nothing
         // is read over and over.
         assert!(reads <= 3 + 2 * MAX_READS as u32, "{reads} reads");
+    }
+
+    #[test]
+    fn a_hover_also_records_the_reverse_market() {
+        let (books, _, status) = record_with_status(hovers(&[BOOK_A]), |_, _| {});
+        let [shown, derived] = &books[..] else {
+            panic!("{books:?}");
+        };
+        assert!(!shown.derived && derived.derived);
+        assert_eq!(shown.market, pair("Divine Orb", "Greater Exalted Orb"));
+        assert_eq!(derived.market, pair("Greater Exalted Orb", "Divine Orb"));
+        assert_eq!(derived.book, shown.book.reversed());
+        assert_eq!(derived.book.competing[0].ratio, [42.0, 1.0]);
+        assert_ne!(derived.id, shown.id);
+        assert_eq!(
+            (derived.ts_ms, derived.reads, &derived.frame),
+            (shown.ts_ms, shown.reads, &shown.frame)
+        );
+        assert_eq!(status.readings_total, 2);
+    }
+
+    #[test]
+    fn an_empty_side_is_recorded_from_both_sides() {
+        let (books, _, _) = record_with_status(hovers(&[ONE_SIDED]), |_, _| {});
+        assert_eq!(books.len(), 2);
+        assert_eq!(
+            books[0].market,
+            pair("Vaal Orb", "Perfect Orb of Augmentation")
+        );
+        let flags = |b: &Recorded| (b.book.available_empty, b.book.competing_empty);
+        assert_eq!(flags(&books[0]), (false, true));
+        assert_eq!(books[0].book.available[0].ratio, [5.0, 1.0]);
+        assert_eq!(flags(&books[1]), (true, false));
+        assert_eq!(books[1].book.competing[0].ratio, [1.0, 5.0]);
+    }
+
+    #[test]
+    fn swapping_want_and_have_shows_the_book_already_derived() {
+        for shown in [
+            &[ONE_SIDED, ONE_SIDED_SWAPPED][..],
+            &[ONE_SIDED, IDLE, ONE_SIDED_SWAPPED],
+        ] {
+            let (books, _, _) = record_with_status(hovers(shown), |_, _| {});
+            assert_eq!(books.len(), 2, "{shown:?}");
+            assert_eq!(books[0].market.want.as_deref(), Some("Vaal Orb"));
+        }
+    }
+
+    #[test]
+    fn a_market_without_any_orders_is_recorded() {
+        let (books, _, status) = record_with_status(hovers(&[NO_ORDERS]), |_, _| {});
+        assert_eq!(books.len(), 2);
+        for b in &books {
+            assert!(b.book.available_empty && b.book.competing_empty);
+            assert!(!b.book.has_levels());
+        }
+        assert_eq!(status.recorded.len(), 1);
+    }
+
+    #[test]
+    fn one_read_cannot_call_a_side_empty() {
+        // The sentence is seen in the first read only.
+        let (books, _) = record_all(hovers(&[BOOK_A]), |n, t| {
+            if n == 1 {
+                *t = no_orders();
+            }
+        });
+        assert_eq!(books.len(), 1);
+        assert!(!books[0].book.available_empty && !books[0].book.competing_empty);
+        assert!(books[0].book.has_levels());
     }
 
     #[test]

@@ -260,10 +260,10 @@ import os
 import sys
 
 out_dir = sys.argv[1]
-(line,) = open(os.path.join(out_dir, "books.jsonl")).read().splitlines()
-recorded = json.loads(line)
-assert recorded["market"]["want"] in ("Divine Orb", None), recorded["market"]
-assert recorded["market"]["have"] in ("Chaos Orb", None), recorded["market"]
+lines = open(os.path.join(out_dir, "books.jsonl")).read().splitlines()
+recorded, derived = map(json.loads, lines)
+assert "derived" not in recorded and derived["derived"] is True, lines
+assert recorded["market"] == {"want": "Divine Orb", "have": "Chaos Orb"}, recorded["market"]
 assert recorded["reads"] >= 3, recorded["reads"]
 assert os.path.exists(os.path.join(out_dir, recorded["frame"]))
 stocks = {
@@ -276,6 +276,21 @@ for side, truth in stocks.items():
         assert level["stock"] in truth.get(level["ratio"][1], ()), f"misread {side} {level}"
         read += 1
 assert read >= 8, f"only {read} of 12 levels read"
+
+
+def turned(levels):
+    return [{**level, "ratio": level["ratio"][::-1]} for level in levels]
+
+
+book, reverse = recorded["book"], derived["book"]
+assert derived["market"] == {"want": "Chaos Orb", "have": "Divine Orb"}, derived["market"]
+assert reverse["available"] == turned(book["competing"]), lines
+assert reverse["competing"] == turned(book["available"]), lines
+assert derived["id"] != recorded["id"]
+for key in ("ts_ms", "frame", "reads", "version"):
+    assert derived[key] == recorded[key], key
+for b in (book, reverse):
+    assert not b.get("available_empty") and not b.get("competing_empty"), lines
 print(f"   recorded: {recorded['market']}, {read}/12 levels, {recorded['reads']} reads")
 PY
 

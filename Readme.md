@@ -358,14 +358,24 @@ you like, then press *Stop* (Ctrl-C in a terminal, once the last tooltip is
 closed). Hold each hover for about half a second. Reading happens in the
 background and may lag a few seconds behind; *Stop* finishes what is queued.
 
-Every hovered book becomes one line of
+Every hovered book becomes two lines of
 `$XDG_CONFIG_HOME/little_oil/market_watch/books.jsonl`: `id`, `version`,
 `ts_ms` (when the book was first seen), `market`, `league` (if one is set),
-`book` (as below), `reads` and `frame`. Each book is read three to five times on slightly shifted
+`book` (as below), `reads` and `frame`. The first is the book as shown. The
+second, marked `"derived": true`, is the same orders with I Want and I Have
+swapped: Available Trades become Competing Trades, Competing become Available,
+and each ratio turns around. It is left out when a name was not clear.
+
+When the game says there are no available (or competing) trades for the two
+items, `book` has `"available_empty": true` (or `"competing_empty": true`). An
+empty list without that means the table was not read.
+
+Each book is read three to five times on slightly shifted
 pictures and the reads vote, so a single misread digit does not get through.
 `market.want` and `market.have` are read from the panel and are null unless
 the text clearly matches one item of `src/market_watch/items_poe2.txt`. A book
-shown again within ten seconds, unchanged, is not saved twice.
+shown again within ten seconds, unchanged, is not saved twice, from either
+side.
 
 While recording, a small always-on-top window names the market to open next:
 of `market_watch.markets`, the one recorded longest ago (earlier sessions
@@ -389,7 +399,8 @@ public big_oil site, which publishes them after 15 minutes), and its busiest
 markets join the suggestions. Uploads are anonymous: the server checks each
 book's shape, but anyone can send books, so they are not a trusted record.
 Only books with both names are sent, each under the league that was set when
-it was recorded; books recorded with no league set stay local.
+it was recorded; books recorded with no league set stay local, and so do
+derived ones, as the server shows each book from both sides.
 `uploaded.json` remembers how far `books.jsonl` was sent, so books recorded
 offline go out in the next session. Books the server rejects are listed in
 `rejected.jsonl` with the reason.
