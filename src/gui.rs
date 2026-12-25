@@ -21,7 +21,7 @@
 
 use crate::actions::{ACTIONS, Action};
 use crate::app::App;
-use crate::market_watch::{Status, WatchMarket, next, now_ms};
+use crate::market_watch::{Status, next, now_ms};
 use crate::screenshot::ScreenshotData;
 use crate::{ScreenRegion, config_path};
 use anyhow::Result;
@@ -61,8 +61,6 @@ struct WatchHandle {
     status: Arc<Mutex<crate::market_watch::Status>>,
     running: Arc<AtomicBool>,
     mode: WatchMode,
-    /// The market list when recording started, for the side window.
-    markets: Arc<Vec<WatchMarket>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -302,8 +300,8 @@ fn next_window_id() -> egui::ViewportId {
 }
 
 /// The side window: the market to open next, and the two after it.
-fn next_market(ui: &mut egui::Ui, markets: &[WatchMarket], status: &mut Status, now_ms: u64) {
-    let list = next::upcoming(markets, status);
+fn next_market(ui: &mut egui::Ui, status: &mut Status, now_ms: u64) {
+    let list = next::upcoming(status);
     let Some((first, recorded)) = list.first() else {
         ui.label("No markets to suggest. Add some to market_watch.markets in the config.");
         return;
@@ -325,7 +323,7 @@ fn next_market(ui: &mut egui::Ui, markets: &[WatchMarket], status: &mut Status, 
     for (m, _) in list.iter().skip(1).take(2) {
         ui.weak(format!("Then {} for {}", m.want, m.have));
     }
-    if let Some(note) = &status.note {
+    for note in [&status.note, &status.upload_note].into_iter().flatten() {
         ui.colored_label(egui::Color32::from_rgb(220, 160, 60), note);
     }
 }
@@ -525,11 +523,11 @@ impl LittleOilGui {
             ctl: Arc::new(crate::market_watch::Control::default()),
             status: Arc::new(Mutex::new(crate::market_watch::Status {
                 note: Some("Loading OCR models (the first run downloads ~12 MB)…".into()),
+                markets: self.app.settings.read().market_watch.markets.clone(),
                 ..Default::default()
             })),
             running: Arc::new(AtomicBool::new(true)),
             mode,
-            markets: Arc::new(self.app.settings.read().market_watch.markets.clone()),
         };
         let (ctl, status, running) = (
             Arc::clone(&handle.ctl),
@@ -580,6 +578,53 @@ impl LittleOilGui {
         }
     }
 
+    fn ui_upload_settings(&mut self, ui: &mut egui::Ui) {
+        let (mut league, mut url) = {
+            let s = self.app.settings.read();
+            (
+                s.market_watch.league.clone(),
+                s.market_watch.upload_url.clone(),
+            )
+        };
+        let mut done = false;
+        egui::Grid::new("upload_grid")
+            .num_columns(2)
+            .show(ui, |ui| {
+                for (label, hint, value) in [
+                    ("League:", "Conquerors of Wraeclast", &mut league),
+                    (
+                        "Upload to:",
+                        "https://big-oil-orderbook.john2143.com",
+                        &mut url,
+                    ),
+                ] {
+                    ui.label(label);
+                    let field = ui.add(
+                        egui::TextEdit::singleline(value)
+                            .hint_text(hint)
+                            .desired_width(320.0),
+                    );
+                    if field.changed() {
+                        let mut s = self.app.settings.write();
+                        match label {
+                            "League:" => s.market_watch.league = value.clone(),
+                            _ => s.market_watch.upload_url = value.clone(),
+                        }
+                    }
+                    done |= field.lost_focus();
+                    ui.end_row();
+                }
+            });
+        ui.weak(
+            "With both filled in, recorded books are sent to that server, which publishes them \
+             15 minutes later. Uploads are anonymous: anyone can send books. Leave the address \
+             empty to keep them on this computer.",
+        );
+        if done && let Err(e) = self.app.save_settings() {
+            self.push(format!("config write failed: {e:#}"));
+        }
+    }
+
     /// The side window of record mode, while it runs. A deferred viewport: it
     /// repaints on its own while the main window is hidden behind the game.
     fn show_next_window(&self, ctx: &egui::Context) {
@@ -590,7 +635,7 @@ impl LittleOilGui {
         {
             return;
         }
-        let (status, markets) = (Arc::clone(&watch.status), Arc::clone(&watch.markets));
+        let status = Arc::clone(&watch.status);
         let show_next = Arc::clone(&self.show_next);
         ctx.show_viewport_deferred(
             next_window_id(),
@@ -603,7 +648,7 @@ impl LittleOilGui {
             move |ui, _| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     if show_next.load(Ordering::Acquire) {
-                        next_market(ui, &markets, &mut status.lock(), now_ms());
+                        next_market(ui, &mut status.lock(), now_ms());
                     } else {
                         // The main window has to repaint to drop this one,
                         // and Wayland pauses it while it is hidden.
@@ -659,7 +704,10 @@ impl LittleOilGui {
             }
             if recording {
                 ui.label(egui::RichText::new("● Recording").heading().strong());
-                ui.label(format!("Order books saved: {}", s.readings_total));
+                ui.label(format!(
+                    "Order books saved: {} · uploaded: {}",
+                    s.readings_total, s.uploaded
+                ));
                 self.ui_next_toggle(ui);
             } else {
                 ui.label(format!(
@@ -685,6 +733,7 @@ impl LittleOilGui {
             }
             ui.label("Saves every order book you hover, in any market, until you press Stop.");
             self.ui_next_toggle(ui);
+            self.ui_upload_settings(ui);
             ui.add_space(6.0);
             if ui
                 .add_enabled(ready, egui::Button::new("Start market list"))
@@ -711,7 +760,7 @@ impl LittleOilGui {
                 ui.label("Last book:");
                 ui.monospace(last);
             }
-            if let Some(note) = &s.note {
+            for note in [&s.note, &s.upload_note].into_iter().flatten() {
                 ui.colored_label(egui::Color32::from_rgb(220, 160, 60), note);
             }
             if s.done {
@@ -1488,6 +1537,7 @@ fn fit_into(size: egui::Vec2, avail: egui::Vec2) -> egui::Vec2 {
 #[cfg(test)]
 mod actions_tab_tests {
     use super::*;
+    use crate::market_watch::WatchMarket;
     use crate::test_support::test_app;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
@@ -1505,8 +1555,11 @@ mod actions_tab_tests {
             have: "Chaos Orb".into(),
         });
         let mut harness = Harness::new_ui_state(
-            |ui, status: &mut Status| next_market(ui, &markets, status, 120_000),
-            Status::default(),
+            |ui, status: &mut Status| next_market(ui, status, 120_000),
+            Status {
+                markets: markets.to_vec(),
+                ..Status::default()
+            },
         );
         harness.get_by_label("Divine Orb");
         harness.get_by_label("Last recorded: never");
