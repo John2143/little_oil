@@ -14,7 +14,9 @@
 
 use super::ocr::Reader;
 use super::parse::{self, Book, FrameText, Level};
-use super::{Control, Fingerprint, MarketWatchSettings, Pixels, Status, names, now_ms};
+use super::{
+    Control, Fingerprint, MarketWatchSettings, Pixels, Status, WatchMarket, names, next, now_ms,
+};
 use crate::ScreenRegion;
 use crate::app::App;
 use crate::screenshot::ScreenshotData;
@@ -51,6 +53,14 @@ impl Pair {
     fn of(text: &FrameText) -> Self {
         let [want, have] = names::read_pair(text).map(|n| n.map(str::to_string));
         Self { want, have }
+    }
+
+    /// The market, when both names are known.
+    pub(super) fn named(self) -> Option<WatchMarket> {
+        Some(WatchMarket {
+            want: self.want?,
+            have: self.have?,
+        })
     }
 }
 
@@ -291,9 +301,11 @@ fn record(
         f(&mut status.lock());
         on_status();
     };
+    let recorded = next::recorded_before(out_dir);
     update(&|s| {
         *s = Status {
             note: Some("Hover a Market Ratio".into()),
+            recorded: recorded.clone(),
             ..Status::default()
         }
     });
@@ -316,11 +328,18 @@ fn record(
             {
                 return Ok(());
             }
+            let named = open.tally.pair().named().is_some();
             if let Some(line) = append(out_dir, cfg.save_frames, &open)? {
                 update(&|s| {
                     s.readings_total += 1;
                     s.last = Some(line.clone());
-                    s.note = Some("Saved. Hover the next Market Ratio".into());
+                    s.note = Some(
+                        match named {
+                            true => "Saved. Hover the next Market Ratio",
+                            false => "Saved, but the item names were not clear",
+                        }
+                        .into(),
+                    );
                 });
             } else {
                 update(&|s| s.note = Some("Could not read that order book".into()));
@@ -363,6 +382,18 @@ fn record(
             tally.add(&text, &book);
             while tally.wants_read() {
                 tally.read(reader, &scene.frame)?;
+            }
+            // Counts now, not once the tooltip closes, so that the player
+            // sees the next market while this one is still open.
+            if tally.book().has_levels() {
+                let market = tally.pair().named();
+                update(&|s| match &market {
+                    Some(market) => {
+                        s.recorded.insert(market.clone(), scene.ts_ms);
+                        s.note = Some("Read. Open the next market".into());
+                    }
+                    None => s.note = Some("Read, but the item names were not clear".into()),
+                });
             }
             current = Some(Open {
                 first: scene,
@@ -513,18 +544,27 @@ mod tests {
         frames: Vec<ScreenshotData>,
         garble: impl Fn(u32, &mut FrameText),
     ) -> (Vec<Recorded>, u32) {
+        let (books, reads, _) = record_with_status(frames, garble);
+        (books, reads)
+    }
+
+    fn record_with_status(
+        frames: Vec<ScreenshotData>,
+        garble: impl Fn(u32, &mut FrameText),
+    ) -> (Vec<Recorded>, u32, Status) {
         let dir = tempfile::tempdir().unwrap();
         let reader = Canned {
             reads: Mutex::new(0),
             garble,
         };
+        let status = Mutex::new(Status::default());
         record(
             &MarketWatchSettings::default(),
             &mut Queue(frames.into_iter()),
             &reader,
             dir.path(),
             &Control::default(),
-            &Mutex::new(Status::default()),
+            &status,
             &|| {},
         )
         .unwrap();
@@ -532,7 +572,7 @@ mod tests {
         for b in &books {
             assert!(dir.path().join(b.frame.as_ref().unwrap()).exists());
         }
-        (books, *reader.reads.lock())
+        (books, *reader.reads.lock(), status.into_inner())
     }
 
     fn books(dir: &Path) -> Vec<Recorded> {
@@ -662,6 +702,25 @@ mod tests {
         });
         assert_eq!(books[0].market.want.as_deref(), Some("Divine Orb"));
         assert_eq!(books[0].market.have, None);
+    }
+
+    #[test]
+    fn only_a_book_with_both_names_ticks_its_market_off() {
+        let frames = || (0..6).map(|_| frame(BOOK_A, false)).collect::<Vec<_>>();
+        let (books, _, status) = record_with_status(frames(), |_, _| {});
+        let market = WatchMarket::new("Divine Orb", "Greater Exalted Orb");
+        assert_eq!(
+            status.recorded,
+            next::Times::from([(market, books[0].ts_ms)])
+        );
+
+        let (books, _, status) = record_with_status(frames(), |_, t| {
+            for l in &mut t.plain {
+                l.words.retain(|w| w.text != "Greater");
+            }
+        });
+        assert_eq!(books.len(), 1);
+        assert!(status.recorded.is_empty());
     }
 
     #[test]

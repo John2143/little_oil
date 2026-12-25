@@ -35,6 +35,15 @@ fn normalise(s: &str) -> String {
         .collect()
 }
 
+/// The item called `name`, whatever its case and punctuation.
+pub(super) fn known(name: &str) -> Option<&'static str> {
+    let name = normalise(name);
+    ITEMS
+        .iter()
+        .find(|(key, _)| *key == name)
+        .map(|(_, name)| *name)
+}
+
 /// The names in the I Want and I Have boxes.
 pub(crate) fn read_pair(text: &FrameText) -> [Option<&'static str>; 2] {
     let all: Vec<&Word> = words(&text.plain).collect();
