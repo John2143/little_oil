@@ -419,7 +419,7 @@ pub(crate) fn run(
                 let tooltip = parse::tooltip_columns(&text.plain).map(|c| c.bounds());
                 last_read = Some(Pixels::of(&frame, tooltip));
                 match parse::parse(&text) {
-                    Some(book) if book.has_levels() => {
+                    Some(book) if book.known() => {
                         let verified = parse::mentions(&text, &market.want)
                             && parse::mentions(&text, &market.have);
                         let summary = book.summary();

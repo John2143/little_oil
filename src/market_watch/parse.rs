@@ -27,6 +27,12 @@
 //! geometry comes from whichever pass found the headings and is applied to
 //! both; each row takes its ratio and stock from the inverted pass, falling
 //! back to the plain pass when one fails to parse.
+//!
+//! A side without orders has no table. The game says "There are no available
+//! trades for these two items." (or "competing") instead, in a line that the
+//! other table may partly cover, or that covers that table's heading. The
+//! headings are in small capitals and the sentence is not, which tells
+//! "COMPETING TRADES" from "no competing trades" when OCR runs them together.
 
 use serde::{Deserialize, Serialize};
 
@@ -96,6 +102,13 @@ pub(crate) struct Book {
     /// Rows whose ratio or stock could not be read in either pass, or whose
     /// ratio breaks the table's price order (a misread, see [`in_order`]).
     pub unparsed_rows: u32,
+    /// The game said there are no available trades. An empty `available`
+    /// without this is a table that was not read.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub available_empty: bool,
+    /// The game said there are no competing trades.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub competing_empty: bool,
 }
 
 impl Book {
@@ -103,9 +116,41 @@ impl Book {
         !self.available.is_empty() || !self.competing.is_empty()
     }
 
+    /// Whether the book says anything: a level, or that there are no orders
+    /// either way.
+    pub(crate) fn known(&self) -> bool {
+        self.has_levels() || (self.available_empty && self.competing_empty)
+    }
+
+    /// The same orders as the game shows them with I Want and I Have swapped:
+    /// the tables trade places and every ratio turns around.
+    pub(crate) fn reversed(&self) -> Self {
+        let turn = |[left, right]: [f64; 2]| [right, left];
+        let side = |levels: &[Level]| {
+            levels
+                .iter()
+                .map(|l| Level {
+                    ratio: turn(l.ratio),
+                    ..l.clone()
+                })
+                .collect()
+        };
+        Self {
+            market_ratio: self.market_ratio.map(turn),
+            available: side(&self.competing),
+            competing: side(&self.available),
+            unparsed_rows: self.unparsed_rows,
+            available_empty: self.competing_empty,
+            competing_empty: self.available_empty,
+        }
+    }
+
     /// `available: 1:4 ×64, 1:5 ×2 | competing: 1:1 ×699`
     pub(crate) fn summary(&self) -> String {
-        let side = |levels: &[Level]| {
+        let side = |levels: &[Level], empty: bool| {
+            if empty && levels.is_empty() {
+                return "no trades".to_string();
+            }
             levels
                 .iter()
                 .map(|l| {
@@ -122,8 +167,8 @@ impl Book {
         };
         format!(
             "available: {} | competing: {}{}",
-            side(&self.available),
-            side(&self.competing),
+            side(&self.available, self.available_empty),
+            side(&self.competing, self.competing_empty),
             if self.unparsed_rows > 0 {
                 format!(" ({} unread rows)", self.unparsed_rows)
             } else {
@@ -141,13 +186,25 @@ fn fmt_num(v: f64) -> String {
     }
 }
 
-/// Parse the tooltip, or `None` when neither table heading is visible (the
-/// tooltip is closed or the region points elsewhere).
+/// Parse the tooltip, or `None` when there is neither a table nor word that
+/// both sides are empty (the tooltip is closed or the region points
+/// elsewhere).
 pub(crate) fn parse(text: &FrameText) -> Option<Book> {
-    let geometry = text.passes().into_iter().find_map(find_geometry)?;
+    let empty = no_trades(&text.passes());
+    let mut book = Book {
+        available_empty: empty.available,
+        competing_empty: empty.competing,
+        ..Book::default()
+    };
+    if empty.available && empty.competing {
+        return Some(book);
+    }
+    let geometry = text
+        .passes()
+        .into_iter()
+        .find_map(|lines| find_geometry(lines, empty))?;
     let tol = row_tolerance(text);
 
-    let mut book = Book::default();
     let sections = [
         (&geometry.available, &mut book.available, true),
         (&geometry.competing, &mut book.competing, false),
@@ -231,24 +288,36 @@ const BEYOND_ROW: i32 = 5;
 /// The y distance between table rows: the median gap between consecutive
 /// rows of a table. A missed row doubles one gap, which the median rides
 /// out while most rows are seen.
+///
+/// Stray glyphs between the rows would halve the gaps, so only rows with
+/// digits in both columns count or, in a table too thin for that, in one.
 fn row_pitch<'a>(
     tables: impl Iterator<Item = Vec<(Option<&'a RawRow>, Option<&'a RawRow>)>>,
     tol: i32,
 ) -> Option<i32> {
-    let mut gaps: Vec<i32> = tables
-        .flat_map(|pairs| {
-            let cys: Vec<i32> = pairs
-                .iter()
-                .filter_map(|(p, i)| p.or(*i).map(|r| r.cy))
-                .collect();
-            cys.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>()
-        })
-        .filter(|&g| g > tol)
-        .collect();
-    if gaps.len() < 2 {
-        return None;
-    }
-    gaps.sort_unstable();
+    let tables: Vec<_> = tables.collect();
+    let gaps = |columns: usize| {
+        let digits = |(p, i): &(Option<&RawRow>, Option<&RawRow>)| {
+            let seen = || [p, i].into_iter().flatten();
+            usize::from(seen().any(|r| r.has_digits_left()))
+                + usize::from(seen().any(|r| r.has_digits_right()))
+        };
+        let mut gaps: Vec<i32> = tables
+            .iter()
+            .flat_map(|pairs| {
+                let cys: Vec<i32> = pairs
+                    .iter()
+                    .filter(|pair| digits(pair) >= columns)
+                    .filter_map(|(p, i)| p.or(*i).map(|r| r.cy))
+                    .collect();
+                cys.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>()
+            })
+            .filter(|&g| g > tol)
+            .collect();
+        gaps.sort_unstable();
+        (gaps.len() >= 2).then_some(gaps)
+    };
+    let gaps = gaps(2).or_else(|| gaps(1))?;
     // With only two gaps (one per thin table), a missed row could double
     // one of them; the smaller is the row pitch.
     Some(if gaps.len() == 2 {
@@ -419,9 +488,26 @@ impl Columns {
     }
 }
 
-/// The tooltip's [`Columns`], or `None` without a table heading.
+/// The tooltip's [`Columns`], or `None` without a table. When both sides are
+/// empty, a box around the sentences that say so.
 pub(crate) fn tooltip_columns(lines: &[Line]) -> Option<Columns> {
-    let g = find_geometry(lines)?;
+    let empty = no_trades(&[lines]);
+    if empty.available && empty.competing {
+        let said = || {
+            let lines = lines.iter().filter(|l| is_no_trades_line(l));
+            lines.flat_map(|l| &l.words)
+        };
+        let (x0, x1) = (said().map(|w| w.x).min()?, said().map(|w| w.x + w.w).max()?);
+        let h = said().map(|w| w.h).max()?;
+        return Some(Columns {
+            x0,
+            split: (x0 + x1) / 2,
+            x1,
+            y0: said().map(|w| w.y).min()? - h,
+            y1: said().map(Word::bottom).max()? + h,
+        });
+    }
+    let g = find_geometry(lines, empty)?;
     let (x0, x1) = g.x_range();
     let last = g.competing.or(g.available)?;
     Some(Columns {
@@ -436,10 +522,98 @@ pub(crate) fn tooltip_columns(lines: &[Line]) -> Option<Columns> {
 /// Whether a tooltip seems to be open although its table headings were not
 /// recognised.
 pub(super) fn hints_at_tooltip(text: &FrameText) -> bool {
-    text.passes()
-        .into_iter()
-        .flat_map(words)
-        .any(|w| is_word(w, "TRADES", 1) || is_word(w, "STOCK", 1))
+    text.passes().into_iter().any(|lines| {
+        lines.iter().any(is_no_trades_line)
+            || words(lines).any(|w| is_word(w, "TRADES", 1) || is_word(w, "STOCK", 1))
+    })
+}
+
+/// The sides the game says have no orders.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct NoTrades {
+    available: bool,
+    competing: bool,
+}
+
+/// Whether `line` holds (the end of) "There are no available trades for these
+/// two items."
+fn is_no_trades_line(line: &Line) -> bool {
+    letters(&line.text).contains("THESETWO")
+}
+
+/// Which sides `passes` over one frame say are empty. Neither when the
+/// sentence is there but nothing tells which side it is about.
+fn no_trades(passes: &[&[Line]]) -> NoTrades {
+    let lines = || passes.iter().copied().flatten();
+    let said: Vec<&Line> = lines().filter(|l| is_no_trades_line(l)).collect();
+    let says = |side: &str| {
+        said.iter()
+            .flat_map(|l| l.words.windows(2))
+            .any(|w| letters(&w[0].text) == "NO" && is_word(&w[1], side, 2) && !in_capitals(&w[1]))
+    };
+    let named = NoTrades {
+        available: says("AVAILABLE"),
+        competing: says("COMPETING"),
+    };
+    if said.is_empty() || named != NoTrades::default() {
+        return named;
+    }
+    // The side was not readable. A side with a table is not empty, so when
+    // one table shows, the sentence is about the other.
+    let shows = |side: &str| lines().flat_map(|l| &l.words).any(|w| is_heading(w, side));
+    match (shows("AVAILABLE"), shows("COMPETING")) {
+        (true, false) => NoTrades {
+            available: false,
+            competing: true,
+        },
+        (false, true) => NoTrades {
+            available: true,
+            competing: false,
+        },
+        _ => NoTrades::default(),
+    }
+}
+
+/// Mostly upper case, as the game sets its table headings.
+fn in_capitals(w: &Word) -> bool {
+    let count = |f: fn(&char) -> bool| w.text.chars().filter(f).count();
+    count(char::is_ascii_uppercase) > count(char::is_ascii_lowercase)
+}
+
+/// Whether `w` is the heading of the `side` table, not that word in the
+/// no-trades sentence.
+fn is_heading(w: &Word, side: &str) -> bool {
+    is_word(w, side, 2) && in_capitals(w)
+}
+
+/// The words of `lines` without the no-trades sentence, but with a heading
+/// that OCR ran together with it.
+fn table_words(lines: &[Line]) -> impl Iterator<Item = &Word> {
+    lines.iter().flat_map(|l| {
+        let sentence = is_no_trades_line(l);
+        l.words.iter().filter(move |w| !sentence || in_capitals(w))
+    })
+}
+
+/// Stands in for a table heading that the no-trades sentence covers: a word
+/// where it would be, just above the Ratio and Stock column headings.
+fn covered_heading(all: &[&Word]) -> Option<Word> {
+    let stock = all
+        .iter()
+        .filter(|w| is_word(w, "STOCK", 1))
+        .min_by_key(|w| w.y)?;
+    let ratio = all
+        .iter()
+        .filter(|w| is_word(w, "RATIO", 1))
+        .filter(|w| (w.cy() - stock.cy()).abs() < stock.h && w.x + w.w < stock.x)
+        .max_by_key(|w| w.x)?;
+    Some(Word {
+        text: String::new(),
+        x: ratio.x,
+        y: ratio.y.min(stock.y) - ratio.h,
+        w: stock.x - ratio.x,
+        h: ratio.h,
+    })
 }
 
 pub(super) fn words(lines: &[Line]) -> impl Iterator<Item = &Word> {
@@ -459,15 +633,24 @@ pub(super) fn is_word(w: &Word, target: &str, max_dist: usize) -> bool {
     !l.is_empty() && levenshtein(&l, target) <= max_dist
 }
 
-fn find_geometry(lines: &[Line]) -> Option<Geometry> {
-    let all: Vec<&Word> = words(lines).collect();
-    let heading = |target: &str| all.iter().copied().find(|w| is_word(w, target, 2));
-    let available = heading("AVAILABLE");
-    let competing = heading("COMPETING");
+/// The tables in `lines`, none for a side that is `empty`.
+fn find_geometry(lines: &[Line], empty: NoTrades) -> Option<Geometry> {
+    let all: Vec<&Word> = table_words(lines).collect();
+    let heading = |side: &str| all.iter().copied().find(|w| is_heading(w, side));
+    let covered = (empty != NoTrades::default())
+        .then(|| covered_heading(&all))
+        .flatten();
+    let covered = |other_empty: bool| covered.as_ref().filter(|_| other_empty);
+    let available = heading("AVAILABLE")
+        .or(covered(empty.competing))
+        .filter(|_| !empty.available);
+    let competing = heading("COMPETING")
+        .or(covered(empty.available))
+        .filter(|_| !empty.competing);
     if available.is_none() && competing.is_none() {
         return None;
     }
-    let market = heading("MARKET");
+    let market = all.iter().copied().find(|w| is_word(w, "MARKET", 2));
 
     // The "Ratio"/"Stock" column headings that sit under a table heading.
     let header_below = |anchor: &Word, target: &str| {
@@ -607,7 +790,7 @@ impl RawRow {
 }
 
 fn rows(lines: &[Line], section: &Section, tol: i32) -> Vec<RawRow> {
-    let mut inside: Vec<&Word> = words(lines)
+    let mut inside: Vec<&Word> = table_words(lines)
         .filter(|w| w.cy() > section.top && w.cy() < section.bottom)
         .filter(|w| w.cx() > section.left && w.cx() < section.right)
         // A heading recognised again inside the band (the other table's
@@ -1594,6 +1777,195 @@ pub(crate) mod tests {
         // fall outside or on the edge. Ratio ends at 210, Stock starts at 245.
         assert_eq!((c.x0, c.split, c.x1), (110, 227, 335));
         assert_eq!(tooltip_columns(&[]), None);
+    }
+
+    /// `reference_text` with only the `shown` table left, and `sentence` in a
+    /// line above it.
+    fn one_sided(shown: &str, sentence: &str) -> FrameText {
+        let mut text = reference_text();
+        let other = match shown {
+            "AVAILABLE" => "COMPETING",
+            _ => "AVAILABLE",
+        };
+        let y = |target: &str| words(&text.plain).find(|w| w.text == target).unwrap().y;
+        let split = y("COMPETING");
+        for lines in [&mut text.plain, &mut text.inverted] {
+            lines.retain(|l| match other {
+                "COMPETING" => l.words[0].y < split,
+                _ => l.words[0].y >= split || l.words[0].y < 20,
+            });
+        }
+        text.plain.push(said(sentence, -20));
+        text
+    }
+
+    fn said(sentence: &str, y: i32) -> Line {
+        let words = sentence.split(' ').enumerate();
+        line(
+            words
+                .map(|(i, t)| w(t, 40 + 60 * i as i32, y, 50))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_side_the_game_says_is_empty_is_flagged() {
+        let full = parse(&reference_text()).unwrap();
+        assert!(!full.available_empty && !full.competing_empty);
+
+        let sentence = "There are no competing trades for these two items.";
+        let book = parse(&one_sided("AVAILABLE", sentence)).unwrap();
+        assert!(book.competing_empty && !book.available_empty);
+        assert_eq!(book.available, full.available);
+        assert_eq!(book.competing, []);
+        assert!(book.summary().ends_with("| competing: no trades"));
+
+        // The side is unreadable: the table that shows tells.
+        let book = parse(&one_sided("COMPETING", "xfor these two itenf")).unwrap();
+        assert!(book.available_empty && !book.competing_empty);
+        assert_eq!(book.available, []);
+        assert_eq!(book.competing, full.competing);
+    }
+
+    #[test]
+    fn an_absent_table_without_the_sentence_is_not_known_to_be_empty() {
+        let book = parse(&one_sided("AVAILABLE", "Divine Orb")).unwrap();
+        assert!(!book.available_empty && !book.competing_empty);
+        // Both tables show, so the sentence tells nothing.
+        let mut text = reference_text();
+        text.plain.push(said("xfor these two itenf", -20));
+        assert_eq!(parse(&text), parse(&reference_text()));
+    }
+
+    #[test]
+    fn both_sides_can_be_empty() {
+        let text = FrameText {
+            plain: vec![
+                said("There are no available trades for these two items.", 20),
+                said("There are no competing trades for these two items.", 50),
+            ],
+            inverted: vec![],
+        };
+        let book = parse(&text).unwrap();
+        assert!(book.available_empty && book.competing_empty);
+        assert!(!book.has_levels() && book.known());
+        // Around both sentences, padded by a word height.
+        let c = tooltip_columns(&text.plain).unwrap();
+        assert_eq!(c.bounds(), (40, 6, 40 + 8 * 60 + 50, 78));
+
+        // One empty side and nothing about the other is not a book.
+        let half = FrameText {
+            plain: text.plain[..1].to_vec(),
+            inverted: vec![],
+        };
+        assert_eq!(parse(&half), None);
+        assert!(hints_at_tooltip(&half));
+    }
+
+    #[test]
+    fn a_real_table_over_the_sentence_names_the_empty_side() {
+        // The table hides "e are no available trad".
+        let book = fixture(include_str!(
+            "testdata/echoes_greater_exalted_no_available_region.json"
+        ));
+        assert!(book.available_empty && !book.competing_empty);
+        assert_eq!(book.available, []);
+        assert_eq!(book.competing, [level([1.0, 10.0], 10, 1)]);
+
+        // OCR reads "COMPETING TRADES efor these two itens" as one line,
+        // which does not say that there are no competing trades.
+        let book = fixture(include_str!(
+            "testdata/augmentation_vaal_no_available_region.json"
+        ));
+        assert!(book.available_empty && !book.competing_empty);
+        assert_eq!(book.available, []);
+        let mut last = level([6.0, 1.0], 3, 5);
+        last.beyond = true;
+        assert_eq!(
+            book.competing,
+            [
+                level([1.0, 5.0], 365, 0),
+                level([1.0, 1.0], 6, 1),
+                level([6.0, 1.0], 1, 4),
+                last
+            ]
+        );
+    }
+
+    #[test]
+    fn a_real_sentence_over_the_heading_leaves_the_rows_on_their_side() {
+        // "There are no competing trades …" hides "AVAILABLE TRADES".
+        let text = include_str!("testdata/vaal_augmentation_no_competing_region.json");
+        let book = fixture(text);
+        assert!(book.competing_empty && !book.available_empty);
+        assert_eq!(book.available, [level([5.0, 1.0], 365, 0)]);
+        assert_eq!(book.competing, []);
+        // The columns are found, so that they are read again upscaled.
+        let text: FrameText = serde_json::from_str(text).unwrap();
+        let c = tooltip_columns(&text.plain).unwrap();
+        assert!(c.x0 < 476 && c.split > 542 && c.split < 599 && c.x1 > 647);
+
+        // The same market from the other side.
+        let other = fixture(include_str!(
+            "testdata/augmentation_vaal_no_available_region.json"
+        ))
+        .reversed();
+        assert!(other.competing_empty && !other.available_empty);
+        assert_eq!(other.available[0], book.available[0]);
+    }
+
+    #[test]
+    fn glyphs_between_the_rows_do_not_shift_them() {
+        // Six rows each; read as rows 6 and 7 when specks counted as rows.
+        let book = fixture(include_str!("testdata/vaal_greater_exalted_region.json"));
+        let rows = |levels: &[Level]| levels.iter().map(|l| l.row.unwrap()).collect::<Vec<_>>();
+        assert_eq!(rows(&book.available), [0, 2, 3, 4, 5]);
+        assert_eq!(rows(&book.competing), [0, 1, 2, 3, 4, 5]);
+    }
+
+    fn level(ratio: [f64; 2], stock: u64, row: u32) -> Level {
+        Level {
+            ratio,
+            stock,
+            beyond: false,
+            row: Some(row),
+        }
+    }
+
+    #[test]
+    fn a_reversed_book_swaps_the_tables_and_turns_the_ratios() {
+        let mut beyond = level([1.0, 27.6], 15_120, 5);
+        beyond.beyond = true;
+        let book = Book {
+            market_ratio: Some([1.0, 28.0]),
+            available: vec![level([1.0, 29.0], 7, 0), beyond.clone()],
+            competing: vec![level([1.0, 27.0], 9, 1)],
+            unparsed_rows: 3,
+            available_empty: false,
+            competing_empty: true,
+        };
+        let reversed = book.reversed();
+        beyond.ratio = [27.6, 1.0];
+        assert_eq!(
+            reversed,
+            Book {
+                market_ratio: Some([28.0, 1.0]),
+                available: vec![level([27.0, 1.0], 9, 1)],
+                competing: vec![level([29.0, 1.0], 7, 0), beyond],
+                unparsed_rows: 3,
+                available_empty: true,
+                competing_empty: false,
+            }
+        );
+        assert_eq!(reversed.reversed(), book);
+    }
+
+    #[test]
+    fn older_lines_load_and_unflagged_books_look_as_before() {
+        let old = r#"{"market_ratio":null,"available":[],"competing":[],"unparsed_rows":2}"#;
+        let book: Book = serde_json::from_str(old).unwrap();
+        assert!(!book.available_empty && !book.competing_empty);
+        assert_eq!(serde_json::to_string(&book).unwrap(), old);
     }
 
     #[test]
