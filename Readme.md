@@ -542,7 +542,14 @@ events instead of performing them.
 - **CI** (`.github/workflows/`): `check` (fmt, clippy `-D warnings`, tests),
   `clippy-windows` (the only place Windows-only code is linted),
   `integration-sway`, `integration-windows`, `nix-build`,
-  `build-windows-release`, `build-linux-appimage`.
+  `build-windows-release`, `build-linux-appimage`. These run on the GitHub
+  mirror; a pull request on git.2143.me is only checked by `nix build`
+  (`.forgejo/workflows/pr.yml`), on Linux. Branches are mirrored too, within
+  about ten minutes, so check a change to Windows-only code or to
+  dependencies before merging it:
+  `gh workflow run ci.yml --repo John2143/little_oil --ref <branch>`.
+- **Dependencies** have no update bot: Dependabot went with the move from
+  GitHub. Run `cargo update`, and raise versions in `Cargo.toml`, by hand.
 
 ## Troubleshooting
 
