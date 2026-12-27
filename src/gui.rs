@@ -1703,7 +1703,8 @@ mod actions_tab_tests {
         }
 
         harness.get_by_label("Empty inventory (left)").click();
-        harness.run();
+        // Not `run`: the action's thread asks for repaints of its own.
+        harness.run_steps(2);
 
         let log = log.lock();
         assert!(
@@ -1841,7 +1842,7 @@ impl LittleOilGui {
         // work while the panel is idle or hidden. One-shot: later calls (tray
         // creation retries) are ignored.
         let runner = self.runner.clone();
-        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             if event.id == "show" {
                 runner
                     .ctx
@@ -1852,7 +1853,7 @@ impl LittleOilGui {
             if let Some(def) = ACTIONS.iter().find(|def| event.id == def.id) {
                 runner.run(def.id, def.run);
             }
-        }));
+        })));
         let menu = match build_menu() {
             Ok(m) => m,
             Err(e) => {
