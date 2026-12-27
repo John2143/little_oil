@@ -329,11 +329,11 @@ fn next_market(ui: &mut egui::Ui, status: &mut Status, now_ms: u64) {
 }
 
 impl LittleOilGui {
-    fn new(cc: &eframe::CreationContext<'_>, app: Arc<App>) -> Self {
+    fn new(ctx: &egui::Context, app: Arc<App>) -> Self {
         let state = Arc::new(Mutex::new(GuiState {
             log: VecDeque::new(),
         }));
-        cc.egui_ctx.set_fonts(fonts());
+        ctx.set_fonts(fonts());
         let first_run = !app.settings.read().setup_complete;
         let tab = if first_run { "Setup" } else { "Actions" };
         let mut this = LittleOilGui {
@@ -341,7 +341,7 @@ impl LittleOilGui {
                 app: Arc::clone(&app),
                 state,
                 busy: Arc::new(AtomicBool::new(false)),
-                ctx: cc.egui_ctx.clone(),
+                ctx: ctx.clone(),
             },
             app,
             tab,
@@ -675,21 +675,32 @@ impl LittleOilGui {
         ui.add_space(6.0);
 
         let cfg = self.app.settings.read().market_watch.clone();
-        match cfg.region {
-            Some(r) => ui.label(format!(
-                "Region: {}x{} at ({}, {})",
-                r.width, r.height, r.x, r.y
-            )),
-            None => ui.colored_label(
-                egui::Color32::from_rgb(220, 160, 60),
-                "Region not set: Calibrate tab → \"Market order book\", or run little_oil set-region market",
-            ),
-        };
-
         let running = self
             .watch
             .as_ref()
             .is_some_and(|w| w.running.load(Ordering::Acquire));
+        ui.horizontal(|ui| {
+            match cfg.region {
+                Some(r) => ui.label(format!(
+                    "Region: {}x{} at ({}, {})",
+                    r.width, r.height, r.x, r.y
+                )),
+                None => ui.colored_label(egui::Color32::from_rgb(220, 160, 60), "Region not set"),
+            };
+            if ui
+                .add_enabled(!running, egui::Button::new("Select region…"))
+                .on_hover_text(
+                    "Captures the desktop and opens the Calibrate tab: drag a box around both \
+                     item names and the Market Ratio tooltip, with a line of space above it",
+                )
+                .on_disabled_hover_text("Press Stop first")
+                .clicked()
+            {
+                self.region_target = RegionTarget::Market;
+                self.capture_preview(ui.ctx());
+                self.tab = "Calibrate";
+            }
+        });
         let status = self.watch.as_ref().map(|w| w.status.lock().clone());
         let recording = self
             .watch
@@ -1594,6 +1605,62 @@ mod actions_tab_tests {
         harness.get_by_label("● → ← ▶ △");
     }
 
+    /// Market tab → "Select region…" → drag: the box lands in the market
+    /// region, not in whichever one the Calibrate tab had selected.
+    #[test]
+    fn the_market_region_can_be_dragged_out_from_the_market_tab() {
+        let (app, fake) = test_app(crate::default_settings());
+        let (width, height) = (400, 200);
+        fake.push_frame(ScreenshotData {
+            width,
+            height,
+            pixels: vec![255; width * height * 4],
+            origin: (100, 50),
+        });
+        let app = Arc::new(app);
+        let mut harness = Harness::new_ui_state(
+            |ui, (app, gui): &mut (Arc<App>, Option<LittleOilGui>)| {
+                let gui = gui.get_or_insert_with(|| {
+                    let mut gui = LittleOilGui::new(ui.ctx(), Arc::clone(app));
+                    gui.tab = "Market";
+                    gui
+                });
+                match gui.tab {
+                    "Market" => gui.ui_market(ui),
+                    _ => {
+                        let ctx = ui.ctx().clone();
+                        gui.ui_calibrate(ui, &ctx);
+                    }
+                }
+            },
+            (Arc::clone(&app), None),
+        );
+        harness.set_size(egui::vec2(1200.0, 900.0));
+        harness.run();
+        harness.get_by_label("Region not set");
+        harness.get_by_label("Select region…").click();
+        harness.run();
+        assert_eq!(fake.capture_count(), 1);
+
+        let gui = harness.state().1.as_ref().unwrap();
+        assert_eq!(gui.tab, "Calibrate");
+        let preview = gui.preview.as_ref().unwrap();
+        // From a quarter of the image to half of it, each way.
+        let at = |part: f32| preview.rect.min + preview.shown * part;
+        let (from, to) = (at(0.25), at(0.5));
+        harness.drag_at(from);
+        harness.step();
+        harness.hover_at(to);
+        harness.step();
+        harness.drop_at(to);
+        harness.step();
+
+        let settings = app.settings.read();
+        let r = settings.market_watch.region.expect("saved region");
+        assert_eq!((r.x, r.y, r.width, r.height), (200, 100, 100, 50));
+        assert!(settings.game_window_region.is_none());
+    }
+
     /// The Actions tab is generated from the registry: one button per entry,
     /// and pressing one starts that action (its `▶ <id>…` line reaches the
     /// shared log).
@@ -1936,7 +2003,7 @@ pub(crate) fn run(app: Arc<App>) -> Result<()> {
     eframe::run_native(
         "Little Oil",
         options,
-        Box::new(move |cc| Ok(Box::new(LittleOilGui::new(cc, app)))),
+        Box::new(move |cc| Ok(Box::new(LittleOilGui::new(&cc.egui_ctx, app)))),
     )
     .map_err(|e| anyhow::anyhow!("GUI error: {e}"))
 }

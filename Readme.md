@@ -342,11 +342,12 @@ Continuous screen reading goes beyond GGG's published overlay rule (one screen
 read per manual key press). GGG allowed it for little_oil on the condition
 that the player opens each market themselves.
 
-1. `little_oil set-region market` (or Calibrate → *Market order book*): drag a
-   box around the top of the Currency Exchange panel, covering both item
-   names and the space where the Market Ratio tooltip opens (from its
-   "Available Trades" heading down past the last Competing Trades row). Keep
-   it to the panel: OCR of the whole screen loses rows.
+1. **Market** tab → *Select region…* (or `little_oil set-region market`): drag
+   a box around the top of the Currency Exchange panel, covering both item
+   names and the space where the Market Ratio tooltip opens, down past the
+   last Competing Trades row. Start it a line of text above the tooltip: that
+   is where the game says that there are no available or competing trades.
+   Keep it to the panel: OCR of the whole screen loses rows.
 2. Open the **Market** tab and press *Record* or *Start market list* (or run
    `little_oil market-watch record` or `little_oil market-watch` in a
    terminal). The first start downloads the OCR models (~12 MB, below).
