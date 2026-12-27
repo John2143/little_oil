@@ -239,9 +239,10 @@ impl FakePoe {
             );
         };
         text(70.0, 30.0, "I WANT");
-        text(70.0, 62.0, "Divine Orb");
+        // As in the game, the names start left of their headings.
+        text(21.0, 62.0, "Divine Orb");
         text(620.0, 30.0, "I HAVE");
-        text(620.0, 62.0, "Chaos Orb");
+        text(561.0, 62.0, "Chaos Orb");
         text(320.0, 120.0, "AVAILABLE TRADES");
         text(330.0, 152.0, "Ratio");
         text(500.0, 152.0, "Stock");

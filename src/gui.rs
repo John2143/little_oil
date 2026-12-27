@@ -14,12 +14,14 @@
 //!   region (game/inventory/stash/map), re-sample inventory colors.
 //! * **Inventory** — capture + live occupied-slot overlay.
 //! * **Health** — checkhealth-style diagnostics (also `little_oil doctor`).
-//! * **Market** — market watch: prompts for each currency-exchange market and
-//!   reads its order book off the screen (see [`crate::market_watch`]).
+//! * **Market** — market watch: reads currency-exchange order books off the
+//!   screen, either every one hovered (Record) or prompting for each market of
+//!   a list (see [`crate::market_watch`]).
 //! * **Settings** — edit region numbers, pointer scale, focus clicks.
 
 use crate::actions::{ACTIONS, Action};
 use crate::app::App;
+use crate::market_watch::{Status, next, now_ms};
 use crate::screenshot::ScreenshotData;
 use crate::{ScreenRegion, config_path};
 use anyhow::Result;
@@ -58,6 +60,15 @@ struct WatchHandle {
     ctl: Arc<crate::market_watch::Control>,
     status: Arc<Mutex<crate::market_watch::Status>>,
     running: Arc<AtomicBool>,
+    mode: WatchMode,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum WatchMode {
+    /// Log every order book the player hovers.
+    Record,
+    /// Prompt for each market of the configured list.
+    List,
 }
 
 /// Shared state between the UI thread and background action threads.
@@ -232,6 +243,8 @@ struct LittleOilGui {
     health_checks: Option<Vec<crate::health::Check>>,
     last_tab: &'static str,
     watch: Option<WatchHandle>,
+    /// Show the "next market" window while recording.
+    show_next: Arc<AtomicBool>,
 
     // Windows-only: system tray + global hotkeys. Kept here (the event-loop
     // thread) because both are !Send/!Sync on Windows.
@@ -263,11 +276,64 @@ fn action_buttons(ui: &mut egui::Ui, busy: bool, mut on_click: impl FnMut(&'stat
     });
 }
 
+/// egui's fonts, with the monospace one filling in arrows and other symbols its
+/// proportional font lacks.
+fn fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    let mono = fonts.families[&egui::FontFamily::Monospace].clone();
+    let proportional = fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default();
+    for name in mono {
+        if !proportional.contains(&name) {
+            proportional.push(name);
+        }
+    }
+    fonts
+}
+
+const NEXT_WINDOW_TITLE: &str = "Little Oil next market";
+
+fn next_window_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("next_market")
+}
+
+/// The side window: the market to open next, and the two after it.
+fn next_market(ui: &mut egui::Ui, status: &mut Status, now_ms: u64) {
+    let list = next::upcoming(status);
+    let Some((first, recorded)) = list.first() else {
+        ui.label("No markets to suggest. Add some to market_watch.markets in the config.");
+        return;
+    };
+    egui::Grid::new("next").show(ui, |ui| {
+        for (slot, item) in [("I want", &first.want), ("I have", &first.have)] {
+            ui.label(slot);
+            ui.label(egui::RichText::new(item).size(18.0).strong());
+            ui.end_row();
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.weak(format!("Last recorded: {}", next::age(*recorded, now_ms)));
+        if ui.button("Skip").clicked() {
+            status.skipped.insert(first.clone(), now_ms);
+        }
+    });
+    ui.separator();
+    for (m, _) in list.iter().skip(1).take(2) {
+        ui.weak(format!("Then {} for {}", m.want, m.have));
+    }
+    for note in [&status.note, &status.upload_note].into_iter().flatten() {
+        ui.colored_label(egui::Color32::from_rgb(220, 160, 60), note);
+    }
+}
+
 impl LittleOilGui {
-    fn new(cc: &eframe::CreationContext<'_>, app: Arc<App>) -> Self {
+    fn new(ctx: &egui::Context, app: Arc<App>) -> Self {
         let state = Arc::new(Mutex::new(GuiState {
             log: VecDeque::new(),
         }));
+        ctx.set_fonts(fonts());
         let first_run = !app.settings.read().setup_complete;
         let tab = if first_run { "Setup" } else { "Actions" };
         let mut this = LittleOilGui {
@@ -275,7 +341,7 @@ impl LittleOilGui {
                 app: Arc::clone(&app),
                 state,
                 busy: Arc::new(AtomicBool::new(false)),
-                ctx: cc.egui_ctx.clone(),
+                ctx: ctx.clone(),
             },
             app,
             tab,
@@ -294,6 +360,7 @@ impl LittleOilGui {
             health_checks: None,
             last_tab: tab,
             watch: None,
+            show_next: Arc::new(AtomicBool::new(true)),
             #[cfg(target_os = "windows")]
             tray: None,
             #[cfg(target_os = "windows")]
@@ -430,7 +497,7 @@ impl LittleOilGui {
         action_buttons(ui, busy, |id, run| self.run_action(id, run));
         ui.add_space(8.0);
         if busy {
-            ui.colored_label(egui::Color32::from_rgb(220, 160, 60), "⏳ action running…");
+            ui.colored_label(egui::Color32::from_rgb(220, 160, 60), "● action running…");
         }
         ui.separator();
         ui.heading("Log");
@@ -447,7 +514,7 @@ impl LittleOilGui {
 
     /// Start the market watch on a worker thread. Shares the action runner's
     /// busy flag so no macro runs while the screen is being read.
-    fn start_watch(&mut self) {
+    fn start_watch(&mut self, mode: WatchMode) {
         if self.runner.busy.swap(true, Ordering::AcqRel) {
             self.push("market watch: already busy — wait for the current action");
             return;
@@ -456,9 +523,11 @@ impl LittleOilGui {
             ctl: Arc::new(crate::market_watch::Control::default()),
             status: Arc::new(Mutex::new(crate::market_watch::Status {
                 note: Some("Loading OCR models (the first run downloads ~12 MB)…".into()),
+                markets: self.app.settings.read().market_watch.markets.clone(),
                 ..Default::default()
             })),
             running: Arc::new(AtomicBool::new(true)),
+            mode,
         };
         let (ctl, status, running) = (
             Arc::clone(&handle.ctl),
@@ -474,8 +543,13 @@ impl LittleOilGui {
                 let reader = crate::market_watch::ocr::OcrReader::load(cfg.ocr_scale)?;
                 let out_dir = crate::market_watch::output_dir()?;
                 let ctx = runner.ctx.clone();
-                crate::market_watch::run(&runner.app, &reader, &out_dir, &ctl, &status, &|| {
-                    ctx.request_repaint()
+                let run = match mode {
+                    WatchMode::Record => crate::market_watch::record::run,
+                    WatchMode::List => crate::market_watch::run,
+                };
+                run(&runner.app, &reader, &out_dir, &ctl, &status, &|| {
+                    ctx.request_repaint();
+                    ctx.request_repaint_of(next_window_id());
                 })
             })();
             match result {
@@ -491,6 +565,107 @@ impl LittleOilGui {
         });
     }
 
+    fn ui_next_toggle(&self, ui: &mut egui::Ui) {
+        let mut show = self.show_next.load(Ordering::Acquire);
+        if ui
+            .checkbox(
+                &mut show,
+                "Show which market to open next in a small window",
+            )
+            .changed()
+        {
+            self.show_next.store(show, Ordering::Release);
+        }
+    }
+
+    fn ui_upload_settings(&mut self, ui: &mut egui::Ui) {
+        let (mut league, mut url) = {
+            let s = self.app.settings.read();
+            (
+                s.market_watch.league.clone(),
+                s.market_watch.upload_url.clone(),
+            )
+        };
+        let mut done = false;
+        egui::Grid::new("upload_grid")
+            .num_columns(2)
+            .show(ui, |ui| {
+                for (label, hint, value) in [
+                    ("League:", "Conquerors of Wraeclast", &mut league),
+                    (
+                        "Upload to:",
+                        "https://big-oil-orderbook.john2143.com",
+                        &mut url,
+                    ),
+                ] {
+                    ui.label(label);
+                    let field = ui.add(
+                        egui::TextEdit::singleline(value)
+                            .hint_text(hint)
+                            .desired_width(320.0),
+                    );
+                    if field.changed() {
+                        let mut s = self.app.settings.write();
+                        match label {
+                            "League:" => s.market_watch.league = value.clone(),
+                            _ => s.market_watch.upload_url = value.clone(),
+                        }
+                    }
+                    done |= field.lost_focus();
+                    ui.end_row();
+                }
+            });
+        ui.weak(
+            "With both filled in, recorded books are sent to that server, which publishes them \
+             15 minutes later. Uploads are anonymous: anyone can send books. Leave the address \
+             empty to keep them on this computer.",
+        );
+        if done && let Err(e) = self.app.save_settings() {
+            self.push(format!("config write failed: {e:#}"));
+        }
+    }
+
+    /// The side window of record mode, while it runs. A deferred viewport: it
+    /// repaints on its own while the main window is hidden behind the game.
+    fn show_next_window(&self, ctx: &egui::Context) {
+        let Some(watch) = &self.watch else { return };
+        if watch.mode != WatchMode::Record
+            || !watch.running.load(Ordering::Acquire)
+            || !self.show_next.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let status = Arc::clone(&watch.status);
+        let show_next = Arc::clone(&self.show_next);
+        ctx.show_viewport_deferred(
+            next_window_id(),
+            egui::ViewportBuilder::default()
+                .with_title(NEXT_WINDOW_TITLE)
+                .with_app_id("little_oil_next")
+                .with_inner_size([340.0, 190.0])
+                .with_always_on_top()
+                .with_active(false),
+            move |ui, _| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    if show_next.load(Ordering::Acquire) {
+                        next_market(ui, &mut status.lock(), now_ms());
+                    } else {
+                        // The main window has to repaint to drop this one,
+                        // and Wayland pauses it while it is hidden.
+                        ui.label("Closed. This goes away once the main window is visible.");
+                    }
+                });
+                if ui.input(|i| i.viewport().close_requested()) {
+                    show_next.store(false, Ordering::Release);
+                    ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                }
+                // Keeps the ages current.
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(20));
+            },
+        );
+    }
+
     fn ui_market(&mut self, ui: &mut egui::Ui) {
         ui.heading("Market watch");
         ui.label(
@@ -500,22 +675,37 @@ impl LittleOilGui {
         ui.add_space(6.0);
 
         let cfg = self.app.settings.read().market_watch.clone();
-        match cfg.region {
-            Some(r) => ui.label(format!(
-                "Region: {}x{} at ({}, {})",
-                r.width, r.height, r.x, r.y
-            )),
-            None => ui.colored_label(
-                egui::Color32::from_rgb(220, 160, 60),
-                "Region not set: Calibrate tab → \"Market order book\", or run little_oil set-region market",
-            ),
-        };
-
         let running = self
             .watch
             .as_ref()
             .is_some_and(|w| w.running.load(Ordering::Acquire));
+        ui.horizontal(|ui| {
+            match cfg.region {
+                Some(r) => ui.label(format!(
+                    "Region: {}x{} at ({}, {})",
+                    r.width, r.height, r.x, r.y
+                )),
+                None => ui.colored_label(egui::Color32::from_rgb(220, 160, 60), "Region not set"),
+            };
+            if ui
+                .add_enabled(!running, egui::Button::new("Select region…"))
+                .on_hover_text(
+                    "Captures the desktop and opens the Calibrate tab: drag a box around both \
+                     item names and the Market Ratio tooltip, with a line of space above it",
+                )
+                .on_disabled_hover_text("Press Stop first")
+                .clicked()
+            {
+                self.region_target = RegionTarget::Market;
+                self.capture_preview(ui.ctx());
+                self.tab = "Calibrate";
+            }
+        });
         let status = self.watch.as_ref().map(|w| w.status.lock().clone());
+        let recording = self
+            .watch
+            .as_ref()
+            .is_some_and(|w| w.mode == WatchMode::Record);
         ui.add_space(6.0);
         if running {
             let s = status.clone().unwrap_or_default();
@@ -523,13 +713,22 @@ impl LittleOilGui {
                 ui.label(format!("Market {} of {}", s.index + 1, s.total));
                 ui.label(egui::RichText::new(m.prompt()).heading().strong());
             }
-            ui.label(format!(
-                "Readings here: {} / {} · total: {} · captures: {}",
-                s.readings_here, cfg.readings_per_market, s.readings_total, s.captures
-            ));
+            if recording {
+                ui.label(egui::RichText::new("● Recording").heading().strong());
+                ui.label(format!(
+                    "Order books saved: {} · uploaded: {}",
+                    s.readings_total, s.uploaded
+                ));
+                self.ui_next_toggle(ui);
+            } else {
+                ui.label(format!(
+                    "Readings here: {} / {} · total: {} · captures: {}",
+                    s.readings_here, cfg.readings_per_market, s.readings_total, s.captures
+                ));
+            }
             ui.horizontal(|ui| {
                 if let Some(w) = &self.watch {
-                    if ui.button("Skip market").clicked() {
+                    if !recording && ui.button("Skip market").clicked() {
                         w.ctl.skip.store(true, Ordering::Release);
                     }
                     if ui.button("Stop").clicked() {
@@ -539,21 +738,31 @@ impl LittleOilGui {
             });
         } else {
             let busy = self.runner.busy.load(Ordering::Acquire);
+            let ready = cfg.region.is_some() && !busy;
+            if ui.add_enabled(ready, egui::Button::new("Record")).clicked() {
+                self.start_watch(WatchMode::Record);
+            }
+            ui.label("Saves every order book you hover, in any market, until you press Stop.");
+            self.ui_next_toggle(ui);
+            self.ui_upload_settings(ui);
+            ui.add_space(6.0);
             if ui
-                .add_enabled(
-                    cfg.region.is_some() && !busy,
-                    egui::Button::new("Start market watch"),
-                )
+                .add_enabled(ready, egui::Button::new("Start market list"))
                 .clicked()
             {
-                self.start_watch();
+                self.start_watch(WatchMode::List);
             }
-            ui.label(format!(
-                "{} markets (edit market_watch.markets in the config):",
-                cfg.markets.len()
-            ));
+            ui.label("Prompts for each market below in turn, then stops.");
+            ui.add_space(6.0);
+            ui.label("Markets (edit market_watch.markets in the config):");
             for m in &cfg.markets {
                 ui.monospace(format!("  {} ← {}", m.want, m.have));
+                if next::known(m).is_none() {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(220, 160, 60),
+                        "  Not an exchange item name, so the next-market window leaves it out",
+                    );
+                }
             }
         }
         if let Some(s) = &status {
@@ -562,7 +771,7 @@ impl LittleOilGui {
                 ui.label("Last book:");
                 ui.monospace(last);
             }
-            if let Some(note) = &s.note {
+            for note in [&s.note, &s.upload_note].into_iter().flatten() {
                 ui.colored_label(egui::Color32::from_rgb(220, 160, 60), note);
             }
             if s.done {
@@ -571,7 +780,10 @@ impl LittleOilGui {
         }
         if let Ok(dir) = crate::market_watch::output_dir() {
             ui.add_space(6.0);
-            ui.weak(format!("Log: {}", dir.join("readings.jsonl").display()));
+            ui.weak(format!(
+                "Logs: {} (Record), readings.jsonl (market list)",
+                dir.join("books.jsonl").display()
+            ));
         }
     }
 
@@ -1336,6 +1548,7 @@ fn fit_into(size: egui::Vec2, avail: egui::Vec2) -> egui::Vec2 {
 #[cfg(test)]
 mod actions_tab_tests {
     use super::*;
+    use crate::market_watch::WatchMarket;
     use crate::test_support::test_app;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
@@ -1344,6 +1557,108 @@ mod actions_tab_tests {
         app: Arc<App>,
         log: Arc<Mutex<GuiState>>,
         runner: Option<ActionRunner>,
+    }
+
+    #[test]
+    fn next_market_window_moves_on_after_a_recording_and_a_skip() {
+        let markets = ["Divine Orb", "Regal Orb", "Vaal Orb"].map(|want| WatchMarket {
+            want: want.into(),
+            have: "Chaos Orb".into(),
+        });
+        let mut harness = Harness::new_ui_state(
+            |ui, status: &mut Status| next_market(ui, status, 120_000),
+            Status {
+                markets: markets.to_vec(),
+                ..Status::default()
+            },
+        );
+        harness.get_by_label("Divine Orb");
+        harness.get_by_label("Last recorded: never");
+        harness.get_by_label("Then Regal Orb for Chaos Orb");
+
+        harness
+            .state_mut()
+            .recorded
+            .insert(markets[0].clone(), 60_000);
+        harness.run();
+        harness.get_by_label("Regal Orb");
+        harness.get_by_label("Then Divine Orb for Chaos Orb");
+
+        harness.get_by_label("Skip").click();
+        harness.run();
+        harness.get_by_label("Vaal Orb");
+        assert_eq!(harness.state().skipped[&markets[1]], 120_000);
+    }
+
+    /// The harness panics on a character no font can draw; the app would
+    /// show a box.
+    #[test]
+    fn labels_can_use_the_symbols_the_gui_shows() {
+        let mut harness = Harness::new_ui(|ui| {
+            ui.ctx().set_fonts(fonts());
+            // The new fonts apply from the next pass on.
+            if ui.ctx().cumulative_pass_nr() > 0 {
+                ui.label("● → ← ▶ △");
+            }
+        });
+        harness.run();
+        harness.get_by_label("● → ← ▶ △");
+    }
+
+    /// Market tab → "Select region…" → drag: the box lands in the market
+    /// region, not in whichever one the Calibrate tab had selected.
+    #[test]
+    fn the_market_region_can_be_dragged_out_from_the_market_tab() {
+        let (app, fake) = test_app(crate::default_settings());
+        let (width, height) = (400, 200);
+        fake.push_frame(ScreenshotData {
+            width,
+            height,
+            pixels: vec![255; width * height * 4],
+            origin: (100, 50),
+        });
+        let app = Arc::new(app);
+        let mut harness = Harness::new_ui_state(
+            |ui, (app, gui): &mut (Arc<App>, Option<LittleOilGui>)| {
+                let gui = gui.get_or_insert_with(|| {
+                    let mut gui = LittleOilGui::new(ui.ctx(), Arc::clone(app));
+                    gui.tab = "Market";
+                    gui
+                });
+                match gui.tab {
+                    "Market" => gui.ui_market(ui),
+                    _ => {
+                        let ctx = ui.ctx().clone();
+                        gui.ui_calibrate(ui, &ctx);
+                    }
+                }
+            },
+            (Arc::clone(&app), None),
+        );
+        harness.set_size(egui::vec2(1200.0, 900.0));
+        harness.run();
+        harness.get_by_label("Region not set");
+        harness.get_by_label("Select region…").click();
+        harness.run();
+        assert_eq!(fake.capture_count(), 1);
+
+        let gui = harness.state().1.as_ref().unwrap();
+        assert_eq!(gui.tab, "Calibrate");
+        let preview = gui.preview.as_ref().unwrap();
+        // From a quarter of the image to half of it, each way.
+        let at = |part: f32| preview.rect.min + preview.shown * part;
+        let (from, to) = (at(0.25), at(0.5));
+        harness.drag_at(from);
+        harness.step();
+        harness.hover_at(to);
+        harness.step();
+        harness.drop_at(to);
+        harness.step();
+
+        let settings = app.settings.read();
+        let r = settings.market_watch.region.expect("saved region");
+        assert_eq!((r.x, r.y, r.width, r.height), (200, 100, 100, 50));
+        assert!(settings.game_window_region.is_none());
     }
 
     /// The Actions tab is generated from the registry: one button per entry,
@@ -1455,6 +1770,7 @@ impl eframe::App for LittleOilGui {
             "Market" => self.ui_market(ui),
             _ => self.ui_settings(ui),
         });
+        self.show_next_window(&ctx);
     }
 }
 
@@ -1687,7 +2003,7 @@ pub(crate) fn run(app: Arc<App>) -> Result<()> {
     eframe::run_native(
         "Little Oil",
         options,
-        Box::new(move |cc| Ok(Box::new(LittleOilGui::new(cc, app)))),
+        Box::new(move |cc| Ok(Box::new(LittleOilGui::new(&cc.egui_ctx, app)))),
     )
     .map_err(|e| anyhow::anyhow!("GUI error: {e}"))
 }

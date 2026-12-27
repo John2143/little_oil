@@ -102,6 +102,8 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum MarketWatchMode {
+    /// Log every order book you hover, in any market, until Ctrl-C
+    Record,
     /// OCR saved frames or screenshots and print the parsed order books
     Read {
         /// PNG/JPEG files
@@ -298,6 +300,7 @@ pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
                     .collect();
                 crate::market_watch::read_files(&app, &files)
             }
+            Some(("record", _)) => crate::market_watch::record_cli(&app),
             _ => crate::market_watch::run_cli(&app),
         },
         "keybinds" => {
