@@ -4,6 +4,7 @@
 //! recording, one thread captures the region every [`INTERVAL_MS`] and queues
 //! each new picture that holds still; the caller's thread reads the queue.
 //! OCR of one book takes seconds, and a hover may be shorter than that.
+//! Nothing is captured while another window than the game has the focus.
 //!
 //! A picture with a book is read [`MIN_READS`]–[`MAX_READS`] times, each time
 //! cut by a few more pixels: OCR of the same pixels repeats its mistakes,
@@ -33,10 +34,15 @@ use std::sync::mpsc::SyncSender;
 
 /// Pause between captures; short, so that a one-second hover is seen.
 const INTERVAL_MS: u64 = 200;
+/// Looks at the screen per check that the game has the focus: once a second,
+/// as asking takes the desktop about 8 ms.
+const FOCUS_EVERY: u32 = 5;
 /// Pictures waiting for OCR before capturing pauses (about 2 MB each).
 const QUEUE: usize = 64;
 /// The same book seen again within this time is not another observation.
 const SAME_BOOK_MS: u64 = 10_000;
+/// Shown while there is nothing to read.
+const HOVER: &str = "Hover a Market Ratio";
 const MIN_READS: usize = 3;
 const MAX_READS: usize = 5;
 /// Pixels cut off the top and left of the frame for each read of a book. On
@@ -268,6 +274,14 @@ struct Scene {
     frame: ScreenshotData,
 }
 
+/// What the capture thread tells the reader.
+enum Event {
+    Scene(Scene),
+    /// The game went to the background, or came back.
+    Away,
+    Back,
+}
+
 /// The book being tallied.
 struct Open {
     /// The first scene showing it.
@@ -294,24 +308,55 @@ fn cut(frame: &ScreenshotData, n: usize) -> ScreenshotData {
     }
 }
 
+/// What a look at the screen gave.
+pub(crate) enum Shot {
+    Picture(ScreenshotData),
+    /// The game is not in front; nothing was captured.
+    Away,
+    /// There are no more frames.
+    #[cfg_attr(not(test), expect(dead_code, reason = "only a recording ends"))]
+    End,
+}
+
 /// Where record mode gets its frames; a recording in tests.
 pub(crate) trait Frames: Send {
-    /// The next frame, or `None` when there are no more.
-    fn next(&mut self) -> anyhow::Result<Option<ScreenshotData>>;
+    fn next(&mut self) -> anyhow::Result<Shot>;
 }
 
 struct Live<'a> {
     app: &'a App,
     region: ScreenRegion,
-    started: bool,
+    /// Calls of `next` so far.
+    looks: u32,
+    in_front: bool,
+}
+
+impl<'a> Live<'a> {
+    fn new(app: &'a App, region: ScreenRegion) -> Self {
+        Self {
+            app,
+            region,
+            looks: 0,
+            in_front: true,
+        }
+    }
 }
 
 impl Frames for Live<'_> {
-    fn next(&mut self) -> anyhow::Result<Option<ScreenshotData>> {
-        if std::mem::replace(&mut self.started, true) {
-            self.app.backend().sleep_ms(INTERVAL_MS);
+    fn next(&mut self) -> anyhow::Result<Shot> {
+        let backend = self.app.backend();
+        if self.looks > 0 {
+            backend.sleep_ms(INTERVAL_MS);
         }
-        self.app.backend().capture_region(self.region).map(Some)
+        if self.looks.is_multiple_of(FOCUS_EVERY) {
+            // A desktop that cannot tell must not stop the recording.
+            self.in_front = backend.game_in_front().unwrap_or(true);
+        }
+        self.looks += 1;
+        if !self.in_front {
+            return Ok(Shot::Away);
+        }
+        backend.capture_region(self.region).map(Shot::Picture)
     }
 }
 
@@ -325,11 +370,7 @@ pub(crate) fn run(
     on_status: &(dyn Fn() + Sync),
 ) -> anyhow::Result<()> {
     let cfg = app.settings.read().market_watch.clone();
-    let mut frames = Live {
-        app,
-        region: super::check_region(&cfg)?,
-        started: false,
-    };
+    let mut frames = Live::new(app, super::check_region(&cfg)?);
     record(&cfg, &mut frames, reader, out_dir, ctl, status, on_status)
 }
 
@@ -350,7 +391,7 @@ fn record(
     let recorded = next::recorded_before(out_dir);
     update(&|s| {
         *s = Status {
-            note: Some("Hover a Market Ratio".into()),
+            note: Some(HOVER.into()),
             markets: cfg.markets.clone(),
             recorded: recorded.clone(),
             ..Status::default()
@@ -360,7 +401,7 @@ fn record(
     // Where the tooltip opens: the same place every time, so once one was
     // found only a change there is worth a read.
     let tooltip: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
-    let (send, scenes) = std::sync::mpsc::sync_channel(QUEUE);
+    let (send, events) = std::sync::mpsc::sync_channel(QUEUE);
     let server = upload::Server::of(cfg);
     let (saved_one, on_saved) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
@@ -408,7 +449,21 @@ fn record(
             Ok(())
         };
 
-        for scene in scenes {
+        for event in events {
+            let scene = match event {
+                Event::Scene(scene) => scene,
+                Event::Away => {
+                    if let Some(open) = current.take() {
+                        save(open)?;
+                    }
+                    update(&|s| s.note = Some("Paused: the game is not in front".into()));
+                    continue;
+                }
+                Event::Back => {
+                    update(&|s| s.note = Some(HOVER.into()));
+                    continue;
+                }
+            };
             let mut text = reader.read(&scene.frame)?;
             let mut attempts = 1;
             if parse::parse(&text).is_none() && parse::hints_at_tooltip(&text) {
@@ -473,18 +528,34 @@ fn record(
     Ok(())
 }
 
-/// Send every new picture that holds still until `ctl.stop` is set, the
-/// frames end or the reader is gone.
+/// Send every new picture that holds still, and when the game leaves the front
+/// and returns, until `ctl.stop` is set, the frames end or the reader is gone.
 fn capture(
     frames: &mut dyn Frames,
     ctl: &Control,
     tooltip: &Mutex<Option<(i32, i32, i32, i32)>>,
-    scenes: SyncSender<Scene>,
+    events: SyncSender<Event>,
 ) -> anyhow::Result<()> {
     let mut previous: Option<Fingerprint> = None;
     let mut sent: Option<ScreenshotData> = None;
+    let mut away = false;
     while !ctl.stop.load(Ordering::Acquire) {
-        let Some(frame) = frames.next()? else { break };
+        let frame = match frames.next()? {
+            Shot::Picture(frame) => frame,
+            Shot::Away => {
+                if !std::mem::replace(&mut away, true) {
+                    (previous, sent) = (None, None);
+                    if events.send(Event::Away).is_err() {
+                        break;
+                    }
+                }
+                continue;
+            }
+            Shot::End => break,
+        };
+        if std::mem::take(&mut away) && events.send(Event::Back).is_err() {
+            break;
+        }
         let ts_ms = now_ms();
         let look = Fingerprint::of(&frame);
         let still = previous.as_ref().is_some_and(|p| p.same_as(&look));
@@ -496,7 +567,7 @@ fn capture(
                 .is_none_or(|s| Pixels::of(s, area).changed(&frame))
         {
             sent = Some(frame.clone());
-            if scenes.send(Scene { ts_ms, frame }).is_err() {
+            if events.send(Event::Scene(Scene { ts_ms, frame })).is_err() {
                 break;
             }
         }
@@ -565,7 +636,7 @@ fn append(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{blank_frame, fill_rect};
+    use crate::test_support::{blank_frame, fill_rect, test_app};
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
@@ -616,10 +687,10 @@ mod tests {
         t
     }
 
-    struct Queue(std::vec::IntoIter<ScreenshotData>);
+    struct Queue(std::vec::IntoIter<Shot>);
     impl Frames for Queue {
-        fn next(&mut self) -> anyhow::Result<Option<ScreenshotData>> {
-            Ok(self.0.next())
+        fn next(&mut self) -> anyhow::Result<Shot> {
+            Ok(self.0.next().unwrap_or(Shot::End))
         }
     }
 
@@ -669,26 +740,39 @@ mod tests {
         garble: impl Fn(u32, &mut FrameText),
     ) -> (Vec<Recorded>, u32, Status) {
         let dir = tempfile::tempdir().unwrap();
+        let shots = frames.into_iter().map(Shot::Picture).collect();
+        let (books, reads, seen) = record_in(dir.path(), shots, garble);
+        (books, reads, seen.into_iter().next_back().unwrap())
+    }
+
+    /// Records `shots` into `dir`: the books, the number of reads and every
+    /// status reported.
+    fn record_in(
+        dir: &Path,
+        shots: Vec<Shot>,
+        garble: impl Fn(u32, &mut FrameText),
+    ) -> (Vec<Recorded>, u32, Vec<Status>) {
         let reader = Canned {
             reads: Mutex::new(0),
             garble,
         };
         let status = Mutex::new(Status::default());
+        let seen = Mutex::new(Vec::new());
         record(
             &MarketWatchSettings::default(),
-            &mut Queue(frames.into_iter()),
+            &mut Queue(shots.into_iter()),
             &reader,
-            dir.path(),
+            dir,
             &Control::default(),
             &status,
-            &|| {},
+            &|| seen.lock().push(status.lock().clone()),
         )
         .unwrap();
-        let books = books(dir.path());
+        let books = books(dir);
         for b in &books {
-            assert!(dir.path().join(b.frame.as_ref().unwrap()).exists());
+            assert!(dir.join(b.frame.as_ref().unwrap()).exists());
         }
-        (books, *reader.reads.lock(), status.into_inner())
+        (books, *reader.reads.lock(), seen.into_inner())
     }
 
     fn books(dir: &Path) -> Vec<Recorded> {
@@ -838,6 +922,54 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_captured_while_the_game_is_not_in_front() {
+        let (app, fake) = test_app(crate::default_settings());
+        fake.push_frame(frame(BOOK_A, false));
+        fake.set_in_front(Some(false));
+        let region = ScreenRegion {
+            x: 0,
+            y: 0,
+            width: 1040,
+            height: 540,
+        };
+        let mut live = Live::new(&app, region);
+        for _ in 0..2 * FOCUS_EVERY {
+            assert!(matches!(live.next().unwrap(), Shot::Away));
+        }
+        assert_eq!((fake.capture_count(), fake.focus_checks()), (0, 2));
+        // A desktop that cannot tell.
+        fake.set_in_front(None);
+        assert!(matches!(live.next().unwrap(), Shot::Picture(_)));
+    }
+
+    #[test]
+    fn leaving_the_game_ends_the_book_and_pauses() {
+        let dir = tempfile::tempdir().unwrap();
+        let shots = |shown| hovers(&[shown]).into_iter().map(Shot::Picture);
+        let mut both: Vec<Shot> = shots(BOOK_A).collect();
+        both.extend([Shot::Away, Shot::Away]);
+        both.extend(shots(BOOK_B));
+        let (books, _, seen) = record_in(dir.path(), both, |_, _| {});
+        assert_eq!(books.iter().filter(|b| !b.derived).count(), 2);
+        let notes = |seen: &[Status]| -> Vec<String> {
+            let mut notes: Vec<_> = seen.iter().filter_map(|s| s.note.clone()).collect();
+            notes.dedup();
+            notes
+        };
+        let paused = "Paused: the game is not in front";
+        let notes_seen = notes(&seen);
+        let at = notes_seen.iter().position(|n| n == paused).unwrap();
+        assert_eq!(notes_seen[at + 1], HOVER);
+        assert_eq!(notes_seen.iter().filter(|n| *n == paused).count(), 1);
+
+        let dir = tempfile::tempdir().unwrap();
+        let one = shots(BOOK_A).chain([Shot::Away]).collect();
+        let (books, _, seen) = record_in(dir.path(), one, |_, _| {});
+        assert_eq!(books.iter().filter(|b| !b.derived).count(), 1);
+        assert_eq!(notes(&seen).last().unwrap(), paused);
+    }
+
+    #[test]
     fn a_failed_read_mid_hover_does_not_save_the_book_twice() {
         // The cursor moves; the read of that picture finds no tables.
         let frames = [false, false, true, true, false, false]
@@ -926,13 +1058,13 @@ mod tests {
     fn replay_a_recording() {
         struct Replay(Vec<PathBuf>, f64, Instant);
         impl Frames for Replay {
-            fn next(&mut self) -> anyhow::Result<Option<ScreenshotData>> {
+            fn next(&mut self) -> anyhow::Result<Shot> {
                 std::thread::sleep(Duration::from_millis(INTERVAL_MS));
                 let i = (self.2.elapsed().as_secs_f64() * self.1) as usize;
-                self.0
-                    .get(i)
-                    .map(|p| super::super::ocr::load_frame(p))
-                    .transpose()
+                match self.0.get(i) {
+                    Some(p) => super::super::ocr::load_frame(p).map(Shot::Picture),
+                    None => Ok(Shot::End),
+                }
             }
         }
         let dir = std::env::var("REPLAY_DIR").expect("REPLAY_DIR");

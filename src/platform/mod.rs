@@ -98,6 +98,19 @@ impl Desktop {
     }
 }
 
+/// Whether a focused window with this title and class (or app id) means the
+/// player is at the game: the game itself, or one of our own windows, such as
+/// the next-market window after a click on Skip.
+pub(crate) fn is_play_window(title: &str, class: &str) -> bool {
+    let title = title.trim().to_lowercase();
+    let class = class.to_lowercase();
+    // Not any title containing the game's name: browser tabs do too.
+    ["steam_app_238960", "steam_app_2694490", "poewindowclass"].contains(&class.as_str())
+        || class.contains("pathofexile")
+        || ["path of exile", "path of exile 2"].contains(&title.as_str())
+        || title.starts_with("little oil")
+}
+
 /// Auto-detect the desktop from the real process environment.
 pub(crate) fn detect_desktop() -> Desktop {
     Desktop::detect(&|name| std::env::var(name).ok())
@@ -123,6 +136,28 @@ mod tests {
         }
         assert!(serde_json::from_str::<Desktop>("\"wayland\"").is_err());
         assert!(serde_json::from_str::<Desktop>("\"x11\"").is_err());
+    }
+
+    #[test]
+    fn play_windows_are_the_game_and_our_own() {
+        for (title, class) in [
+            ("", "steam_app_2694490"),
+            ("anything", "steam_app_238960"),
+            ("", "POEWindowClass"),
+            ("", "PathOfExileSteam.exe"),
+            ("Path of Exile", "gamescope"),
+            (" path of exile 2 ", ""),
+            ("Little Oil next market", "little_oil_next"),
+        ] {
+            assert!(is_play_window(title, class), "{title:?} {class:?}");
+        }
+        for (title, class) in [
+            ("Path of Exile 2 - Wiki — Mozilla Firefox", "firefox"),
+            ("steam_app_2694490", "kitty"),
+            ("", ""),
+        ] {
+            assert!(!is_play_window(title, class), "{title:?} {class:?}");
+        }
     }
 
     #[test]

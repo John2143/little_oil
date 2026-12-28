@@ -12,7 +12,7 @@
 //! origin is added to `layout.tile_pos_in_workspace_view`.
 
 use crate::ScreenRegion;
-use crate::platform::Desktop;
+use crate::platform::{Desktop, is_play_window};
 use std::collections::HashMap;
 use std::process::Command;
 
@@ -22,6 +22,17 @@ pub(crate) fn game_window(desktop: Desktop) -> Option<ScreenRegion> {
         Desktop::Hyprland => hyprland::game_window(),
         Desktop::Sway => sway::game_window(),
         Desktop::Niri => niri::game_window(),
+        _ => None,
+    }
+}
+
+/// Whether the game (or one of our own windows) has the focus, if this desktop
+/// can tell us.
+pub(crate) fn game_in_front(desktop: Desktop) -> Option<bool> {
+    match desktop {
+        Desktop::Hyprland => hyprland::game_in_front(),
+        Desktop::Sway => sway::game_in_front(),
+        Desktop::Niri => niri::game_in_front(),
         _ => None,
     }
 }
@@ -55,12 +66,12 @@ fn run(program: &str, args: &[&str]) -> Option<Vec<u8>> {
             tracing::debug!(
                 program,
                 stderr = %String::from_utf8_lossy(&out.stderr),
-                "geometry lookup failed"
+                "window lookup failed"
             );
             None
         }
         Err(e) => {
-            tracing::debug!(program, error = %e, "geometry lookup could not start");
+            tracing::debug!(program, error = %e, "window lookup could not start");
             None
         }
     }
@@ -133,6 +144,10 @@ mod hyprland {
         game_window_in(&run("hyprctl", &["clients", "-j"])?)
     }
 
+    pub(super) fn game_in_front() -> Option<bool> {
+        game_in_front_in(&run("hyprctl", &["activewindow", "-j"])?)
+    }
+
     pub(super) fn window_at(x: i32, y: i32) -> Option<ScreenRegion> {
         window_at_in(&run("hyprctl", &["clients", "-j"])?, x, y)
     }
@@ -156,6 +171,13 @@ mod hyprland {
             return region_from_bounds(x, y, width, height);
         }
         None
+    }
+
+    /// `hyprctl activewindow -j`: the focused window, `{}` without one.
+    pub(super) fn game_in_front_in(window: &[u8]) -> Option<bool> {
+        let window: serde_json::Value = serde_json::from_slice(window).ok()?;
+        let text = |key: &str| window[key].as_str().unwrap_or_default();
+        Some(is_play_window(text("title"), text("class")))
     }
 
     pub(super) fn window_at_in(clients: &[u8], x: i32, y: i32) -> Option<ScreenRegion> {
@@ -214,6 +236,10 @@ mod sway {
         game_window_in(&run("swaymsg", &["-r", "-t", "get_tree"])?)
     }
 
+    pub(super) fn game_in_front() -> Option<bool> {
+        game_in_front_in(&run("swaymsg", &["-r", "-t", "get_tree"])?)
+    }
+
     pub(super) fn window_at(x: i32, y: i32) -> Option<ScreenRegion> {
         window_at_in(&run("swaymsg", &["-r", "-t", "get_tree"])?, x, y)
     }
@@ -240,6 +266,25 @@ mod sway {
             }
         });
         found
+    }
+
+    /// `swaymsg -t get_tree`: the node with the focus. That is the workspace
+    /// when it has no windows, whatever its name.
+    pub(super) fn game_in_front_in(tree: &[u8]) -> Option<bool> {
+        let tree: serde_json::Value = serde_json::from_slice(tree).ok()?;
+        let mut in_front = false;
+        walk(&tree, &mut |node| {
+            if node["focused"] == true && node["type"] != "workspace" {
+                let title = node["name"].as_str().unwrap_or_default();
+                // XWayland windows have a class instead of an app id.
+                let class = node["app_id"]
+                    .as_str()
+                    .or_else(|| node["window_properties"]["class"].as_str())
+                    .unwrap_or_default();
+                in_front = is_play_window(title, class);
+            }
+        });
+        Some(in_front)
     }
 
     pub(super) fn window_at_in(tree: &[u8], x: i32, y: i32) -> Option<ScreenRegion> {
@@ -311,6 +356,10 @@ mod niri {
         game_window_in(&windows()?, &workspaces()?, &outputs()?)
     }
 
+    pub(super) fn game_in_front() -> Option<bool> {
+        game_in_front_in(&run("niri", &["msg", "-j", "focused-window"])?)
+    }
+
     pub(super) fn window_at(x: i32, y: i32) -> Option<ScreenRegion> {
         window_at_in(&windows()?, &workspaces()?, &outputs()?, x, y)
     }
@@ -329,6 +378,13 @@ mod niri {
 
     fn outputs() -> Option<Vec<u8>> {
         run("niri", &["msg", "-j", "outputs"])
+    }
+
+    /// `niri msg -j focused-window`: the focused window, `null` without one.
+    pub(super) fn game_in_front_in(window: &[u8]) -> Option<bool> {
+        let window: serde_json::Value = serde_json::from_slice(window).ok()?;
+        let text = |key: &str| window[key].as_str().unwrap_or_default();
+        Some(is_play_window(text("title"), text("app_id")))
     }
 
     /// `niri msg -j windows` + workspaces + outputs. Tile positions are in the
@@ -696,5 +752,58 @@ mod tests {
             assert_eq!(window_at(desktop, 10, 10), None, "{desktop:?}");
             assert_eq!(monitor_at(desktop, 10, 10), None, "{desktop:?}");
         }
+    }
+
+    // ── focus ─────────────────────────────────────────────────────
+
+    #[test]
+    fn hyprland_focused_window() {
+        let front = |json: &str| hyprland::game_in_front_in(json.as_bytes());
+        assert_eq!(
+            front(r#"{"class": "steam_app_2694490", "title": "Path of Exile 2"}"#),
+            Some(true)
+        );
+        assert_eq!(
+            front(r#"{"class": "firefox", "title": "Path of Exile 2 - Wiki — Mozilla Firefox"}"#),
+            Some(false)
+        );
+        assert_eq!(front("{}"), Some(false));
+        assert_eq!(front("HYPRLAND_INSTANCE_SIGNATURE not set!"), None);
+    }
+
+    #[test]
+    fn sway_focused_window() {
+        // Two windows on a workspace, the second one floating.
+        let front = |focused: [bool; 3]| {
+            let [workspace, tiled, floating] = focused;
+            let tree = serde_json::json!({"type": "root", "focused": false, "nodes": [{
+                "type": "workspace", "name": "Path of Exile", "focused": workspace,
+                "nodes": [{
+                    "type": "con", "name": "~", "app_id": "foot", "focused": tiled,
+                }],
+                "floating_nodes": [{
+                    "type": "floating_con", "name": null, "app_id": null,
+                    "window_properties": {"class": "steam_app_2694490"}, "focused": floating,
+                }],
+            }]});
+            sway::game_in_front_in(tree.to_string().as_bytes())
+        };
+        assert_eq!(front([false, false, true]), Some(true));
+        assert_eq!(front([false, true, false]), Some(false));
+        assert_eq!(front([true, false, false]), Some(false));
+        assert_eq!(front([false; 3]), Some(false));
+        assert_eq!(sway::game_in_front_in(b"no"), None);
+    }
+
+    #[test]
+    fn niri_focused_window() {
+        let front = |json: &str| niri::game_in_front_in(json.as_bytes());
+        assert_eq!(
+            front(r#"{"id": 1, "title": "Path of Exile 2", "app_id": null}"#),
+            Some(true)
+        );
+        assert_eq!(front(r#"{"title": "~", "app_id": "foot"}"#), Some(false));
+        assert_eq!(front("null"), Some(false));
+        assert_eq!(front(""), None);
     }
 }

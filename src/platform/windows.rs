@@ -70,19 +70,28 @@ fn window_title(hwnd: HWND) -> String {
     }
 }
 
-unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-    // SAFETY: `lparam` is the `&mut Option<HWND>` passed by `find_game_window`,
-    // alive for the synchronous `EnumWindows` call; `class` is passed as a slice.
+fn window_class(hwnd: HWND) -> String {
+    // SAFETY: a stale `hwnd` only makes the call return 0; `class` is passed as
+    // a slice and only `..len` is read back.
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, IsWindowVisible};
-        let slot = &mut *(lparam.0 as *mut Option<HWND>);
+        use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
         let mut class = [0u16; 128];
         let len = GetClassNameW(hwnd, &mut class);
-        let class_name = if len > 0 {
+        if len > 0 {
             String::from_utf16_lossy(&class[..len as usize])
         } else {
             String::new()
-        };
+        }
+    }
+}
+
+unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    // SAFETY: `lparam` is the `&mut Option<HWND>` passed by `find_game_window`,
+    // alive for the synchronous `EnumWindows` call.
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        let slot = &mut *(lparam.0 as *mut Option<HWND>);
+        let class_name = window_class(hwnd);
         let title = window_title(hwnd);
         let known_classes = ["POEWindowClass", "PathOfExile"];
         let matches = known_classes
@@ -107,6 +116,16 @@ pub fn find_game_window() -> Option<HWND> {
         let _ = EnumWindows(Some(enum_proc), LPARAM(&mut found as *mut _ as isize));
         found
     }
+}
+
+/// Whether the game (or one of our own windows) has the focus.
+pub fn game_in_front() -> Option<bool> {
+    // SAFETY: takes no arguments; the handle is null when nothing has the focus.
+    let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    Some(
+        !hwnd.is_invalid()
+            && crate::platform::is_play_window(&window_title(hwnd), &window_class(hwnd)),
+    )
 }
 
 /// Client area size and its top-left screen position (physical pixels).

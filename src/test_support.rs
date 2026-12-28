@@ -67,6 +67,8 @@ pub(crate) struct FakeBackend {
     /// re-captured the screen. Not an `Ev`: captures carry no arguments and
     /// would only add noise to the ordered event assertions.
     captures: AtomicUsize,
+    in_front: Mutex<Option<bool>>,
+    focus_checks: AtomicUsize,
 }
 
 impl FakeBackend {
@@ -88,6 +90,16 @@ impl FakeBackend {
     /// How many `capture_region`/`capture_desktop` calls were made.
     pub(crate) fn capture_count(&self) -> usize {
         self.captures.load(Ordering::SeqCst)
+    }
+
+    /// What `game_in_front` answers from now on; `None` until set.
+    pub(crate) fn set_in_front(&self, v: Option<bool>) {
+        *self.in_front.lock() = v;
+    }
+
+    /// How many `game_in_front` calls were made.
+    pub(crate) fn focus_checks(&self) -> usize {
+        self.focus_checks.load(Ordering::SeqCst)
     }
 
     fn record(&self, ev: Ev) {
@@ -137,6 +149,11 @@ impl Backend for FakeBackend {
 
     fn game_window(&self) -> Option<ScreenRegion> {
         None
+    }
+
+    fn game_in_front(&self) -> Option<bool> {
+        self.focus_checks.fetch_add(1, Ordering::SeqCst);
+        *self.in_front.lock()
     }
 
     fn window_at(&self, _x: i32, _y: i32) -> Option<ScreenRegion> {
@@ -191,6 +208,10 @@ impl Backend for Arc<FakeBackend> {
 
     fn game_window(&self) -> Option<ScreenRegion> {
         (**self).game_window()
+    }
+
+    fn game_in_front(&self) -> Option<bool> {
+        (**self).game_in_front()
     }
 
     fn window_at(&self, x: i32, y: i32) -> Option<ScreenRegion> {
