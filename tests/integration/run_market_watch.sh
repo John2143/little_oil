@@ -12,7 +12,8 @@
 #      and stop after one reading,
 #   3. check readings.jsonl, the saved frame PNG and that no input was sent,
 #   4. run `little_oil market-watch record`, close the window once the book was
-#      seen, and check the line it adds to books.jsonl.
+#      seen, and check the line it adds to books.jsonl and that it pauses
+#      without the game.
 #
 # Requires sway, swaymsg, python3, the OCR models (downloaded on first use),
 # and a writable /dev/uinput (little_oil opens it at startup).
@@ -162,6 +163,7 @@ for node in walk(json.load(sys.stdin)):
   sleep 0.05
 done
 [ -n "$GEOMETRY" ] || fail "the fake window never appeared in sway's tree"
+swaymsg '[title="Path of Exile"] focus' >/dev/null || fail "sway could not focus the fake window"
 read -r ORIGIN_X ORIGIN_Y CLIENT_W CLIENT_H <<<"$GEOMETRY"
 [ "$CLIENT_W" -ge $((MARKET_X + MARKET_W)) ] || fail "window too narrow (${CLIENT_W}px)"
 [ "$CLIENT_H" -ge $((MARKET_Y + MARKET_H)) ] || fail "window too short (${CLIENT_H}px)"
@@ -173,6 +175,8 @@ import sys
 
 path, rx, ry = sys.argv[1], *map(int, sys.argv[2:4])
 config = {
+    # Else a shell inside Hyprland makes little_oil ask that for the focus.
+    "desktop": "sway",
     "focus_clicks": 0,
     "pointer_scale": 1.0,
     "market_watch": {
@@ -252,6 +256,7 @@ grep -q '^CLICK ' "$WORK/fake.out" && fail "record mode sent input"
 kill "$FAKE_PID"
 FAKE_PID=""
 wait_for '^Saved' "$WORK/record.out" 600 || fail "record mode never saved the book: $(cat "$WORK/record.out" "$WORK/record.err")"
+wait_for '^Paused: the game is not in front' "$WORK/record.out" 50 || fail "record mode did not pause without the game"
 kill "$RECORD_PID"
 
 python3 - "$XDG_CONFIG_HOME/little_oil/market_watch" <<'PY'
@@ -266,6 +271,7 @@ assert "derived" not in recorded and derived["derived"] is True, lines
 assert recorded["market"] == {"want": "Divine Orb", "have": "Chaos Orb"}, recorded["market"]
 assert recorded["reads"] >= 3, recorded["reads"]
 assert os.path.exists(os.path.join(out_dir, recorded["frame"]))
+assert os.path.exists(os.path.join(out_dir, "panel.json")), "the panel was not learned"
 stocks = {
     "available": {27.40: {50}, 27.44: {18}, 27.50: {66}, 27.57: {56}, 27.60: {25, 15120}},
     "competing": {27.40: {2000}, 27.38: {1533}, 27.37: {1177}, 27.36: {903, 684, 1431668}},

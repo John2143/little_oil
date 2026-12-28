@@ -359,6 +359,15 @@ you like, then press *Stop* (Ctrl-C in a terminal, once the last tooltip is
 closed). Hold each hover for about half a second. Reading happens in the
 background and may lag a few seconds behind; *Stop* finishes what is queued.
 
+Recording pauses while another window has the focus. On Hyprland, sway and niri
+this needs the compositor's environment variable (`HYPRLAND_INSTANCE_SIGNATURE`,
+`SWAYSOCK` or `NIRI_SOCKET`), which a shell inside tmux may lack; without it,
+and on KDE and GNOME, recording never pauses.
+
+After the first book, pictures without the exchange panel are not read, except
+one every 30 seconds. What the panel looks like is kept in
+`market_watch/panel.json`; delete that file to learn it again.
+
 Every hovered book becomes two lines of
 `$XDG_CONFIG_HOME/little_oil/market_watch/books.jsonl`: `id`, `version`,
 `ts_ms` (when the book was first seen), `market`, `league` (if one is set),
