@@ -22,6 +22,7 @@
 mod names;
 pub(crate) mod next;
 pub(crate) mod ocr;
+mod panel;
 pub(crate) mod parse;
 pub(crate) mod record;
 mod upload;

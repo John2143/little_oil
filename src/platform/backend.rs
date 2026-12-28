@@ -49,6 +49,10 @@ pub(crate) trait Backend: Send + Sync {
     /// Bounds of the Path of Exile window if it is on screen.
     fn game_window(&self) -> Option<ScreenRegion>;
 
+    /// Whether the game (or one of our own windows) has the focus. `None` when
+    /// the desktop cannot tell.
+    fn game_in_front(&self) -> Option<bool>;
+
     /// Bounds of the window under a screen point.
     fn window_at(&self, x: i32, y: i32) -> Option<ScreenRegion>;
 
@@ -181,6 +185,10 @@ impl Backend for WlrBackend {
         crate::platform::desktops::game_window(self.desktop)
     }
 
+    fn game_in_front(&self) -> Option<bool> {
+        crate::platform::desktops::game_in_front(self.desktop)
+    }
+
     fn window_at(&self, x: i32, y: i32) -> Option<ScreenRegion> {
         crate::platform::desktops::window_at(self.desktop, x, y)
     }
@@ -281,6 +289,10 @@ impl Backend for WindowsBackend {
 
     fn game_window(&self) -> Option<ScreenRegion> {
         crate::platform::windows::find_game_window().and_then(crate::platform::windows::window_rect)
+    }
+
+    fn game_in_front(&self) -> Option<bool> {
+        crate::platform::windows::game_in_front()
     }
 
     fn window_at(&self, x: i32, y: i32) -> Option<ScreenRegion> {

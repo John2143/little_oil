@@ -55,14 +55,20 @@ pub(crate) fn read_pair(text: &FrameText) -> [Option<&'static str>; 2] {
     })
 }
 
+/// The heading word of the panel's I Want box.
+pub(super) fn want_heading(text: &FrameText) -> Option<&Word> {
+    topmost(words(&text.plain), "WANT")
+}
+
+fn topmost<'a>(all: impl Iterator<Item = &'a Word>, heading: &str) -> Option<&'a Word> {
+    all.filter(|w| is_word(w, heading, 1)).min_by_key(|w| w.y)
+}
+
 /// The text of the name box under `heading`. `None` when a line of it does
 /// not start at the box's text edge: OCR lost its first word, and "Greater
 /// Exalted Orb" without "Greater" is another item.
 fn box_text(all: &[&Word], heading: &str, offset: f32) -> Option<String> {
-    let head = all
-        .iter()
-        .filter(|w| is_word(w, heading, 1))
-        .min_by_key(|w| w.y)?;
+    let head = topmost(all.iter().copied(), heading)?;
     let width = head.w as f32;
     let edge = head.x as f32 - offset * width;
     let slack = 0.3 * width;
