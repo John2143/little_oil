@@ -4,7 +4,8 @@
 //! recording, one thread captures the region every [`INTERVAL_MS`] and queues
 //! each new picture that holds still; the caller's thread reads the queue.
 //! OCR of one book takes seconds, and a hover may be shorter than that.
-//! Nothing is captured while another window than the game has the focus.
+//! Nothing is captured while another window than the game has the focus, and
+//! pictures without the exchange panel are not read ([`Panel`]).
 //!
 //! A picture with a book is read [`MIN_READS`]–[`MAX_READS`] times, each time
 //! cut by a few more pixels: OCR of the same pixels repeats its mistakes,
@@ -15,6 +16,7 @@
 //! Like the rest of market watch this only reads the screen.
 
 use super::ocr::Reader;
+use super::panel::Panel;
 use super::parse::{self, Book, FrameText, Level};
 use super::{
     Control, Fingerprint, MarketWatchSettings, Pixels, Status, WatchMarket, names, next, now_ms,
@@ -31,12 +33,16 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::SyncSender;
+use std::time::{Duration, Instant};
 
 /// Pause between captures; short, so that a one-second hover is seen.
 const INTERVAL_MS: u64 = 200;
 /// Looks at the screen per check that the game has the focus: once a second,
 /// as asking takes the desktop about 8 ms.
 const FOCUS_EVERY: u32 = 5;
+/// A picture without the exchange is still read this long after the last read,
+/// in case the panel no longer looks as learned (new resolution).
+const UNSEEN: Duration = Duration::from_secs(30);
 /// Pictures waiting for OCR before capturing pauses (about 2 MB each).
 const QUEUE: usize = 64;
 /// The same book seen again within this time is not another observation.
@@ -277,6 +283,8 @@ struct Scene {
 /// What the capture thread tells the reader.
 enum Event {
     Scene(Scene),
+    /// The exchange is no longer on screen.
+    Closed,
     /// The game went to the background, or came back.
     Away,
     Back,
@@ -401,11 +409,12 @@ fn record(
     // Where the tooltip opens: the same place every time, so once one was
     // found only a change there is worth a read.
     let tooltip: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
+    let panel = Mutex::new(Panel::load(out_dir, cfg.region));
     let (send, events) = std::sync::mpsc::sync_channel(QUEUE);
     let server = upload::Server::of(cfg);
     let (saved_one, on_saved) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
-        let capture = scope.spawn(|| capture(frames, ctl, &tooltip, send));
+        let capture = scope.spawn(|| capture(frames, ctl, &tooltip, &panel, UNSEEN, send));
         // Dropped when recording ends, which ends the upload thread.
         let saved_one = saved_one;
         if let Some(server) = &server {
@@ -452,6 +461,12 @@ fn record(
         for event in events {
             let scene = match event {
                 Event::Scene(scene) => scene,
+                Event::Closed => {
+                    if let Some(open) = current.take() {
+                        save(open)?;
+                    }
+                    continue;
+                }
                 Event::Away => {
                     if let Some(open) = current.take() {
                         save(open)?;
@@ -480,6 +495,18 @@ fn record(
                 *tooltip.lock() = Some(c.bounds());
             }
             let pair = Pair::of(&text);
+            // A second attempt read a cut, which moves the words.
+            if attempts == 1
+                && pair.want.is_some()
+                && pair.have.is_some()
+                && !panel.lock().as_ref().is_some_and(|p| p.shows(&scene.frame))
+                && let Some(learned) = Panel::learn(cfg.region, &scene.frame, &text)
+            {
+                if let Err(e) = learned.save(out_dir) {
+                    tracing::warn!("{e:#}");
+                }
+                *panel.lock() = Some(learned);
+            }
             // The cursor moved over the tooltip: one more vote.
             if let Some(open) = &mut current
                 && let Some((pair, book)) = open.tally.aligned(pair.clone(), book.clone())
@@ -528,23 +555,30 @@ fn record(
     Ok(())
 }
 
-/// Send every new picture that holds still, and when the game leaves the front
-/// and returns, until `ctl.stop` is set, the frames end or the reader is gone.
+/// Send every new picture of the exchange that holds still, and when the
+/// exchange or the game goes away, until `ctl.stop` is set, the frames end or
+/// the reader is gone. Without a known panel, and `unseen` after the last
+/// picture sent, any picture counts.
 fn capture(
     frames: &mut dyn Frames,
     ctl: &Control,
     tooltip: &Mutex<Option<(i32, i32, i32, i32)>>,
+    panel: &Mutex<Option<Panel>>,
+    unseen: Duration,
     events: SyncSender<Event>,
 ) -> anyhow::Result<()> {
     let mut previous: Option<Fingerprint> = None;
     let mut sent: Option<ScreenshotData> = None;
+    let mut last_sent = Instant::now();
+    // The reader was last sent a picture.
+    let mut open = false;
     let mut away = false;
     while !ctl.stop.load(Ordering::Acquire) {
         let frame = match frames.next()? {
             Shot::Picture(frame) => frame,
             Shot::Away => {
                 if !std::mem::replace(&mut away, true) {
-                    (previous, sent) = (None, None);
+                    (previous, sent, open) = (None, None, false);
                     if events.send(Event::Away).is_err() {
                         break;
                     }
@@ -566,6 +600,16 @@ fn capture(
                 .as_ref()
                 .is_none_or(|s| Pixels::of(s, area).changed(&frame))
         {
+            let visible = panel.lock().as_ref().is_none_or(|p| p.shows(&frame));
+            if !visible && last_sent.elapsed() < unseen {
+                // The same tooltip opened again is new.
+                sent = None;
+                if std::mem::take(&mut open) && events.send(Event::Closed).is_err() {
+                    break;
+                }
+                continue;
+            }
+            (last_sent, open) = (Instant::now(), true);
             sent = Some(frame.clone());
             if events.send(Event::Scene(Scene { ts_ms, frame })).is_err() {
                 break;
@@ -638,7 +682,6 @@ mod tests {
     use super::*;
     use crate::test_support::{blank_frame, fill_rect, test_app};
     use std::path::PathBuf;
-    use std::time::{Duration, Instant};
 
     const DIVINE: &str = include_str!("testdata/video_divine_greater_exalted_region.json");
     const CHAOS: &str = include_str!("testdata/video_chaos_greater_exalted_region.json");
@@ -650,9 +693,9 @@ mod tests {
         serde_json::from_str(json).unwrap()
     }
 
-    /// Stands in for a frame: which text it shows, in its brightness, with
-    /// `cursor` painted over the tooltip.
-    fn frame(shows: u8, cursor: bool) -> ScreenshotData {
+    /// Stands in for a frame without the exchange panel: which text it shows,
+    /// in its brightness.
+    fn elsewhere(shows: u8) -> ScreenshotData {
         let region = ScreenRegion {
             x: 0,
             y: 0,
@@ -660,7 +703,14 @@ mod tests {
             height: 540,
         };
         let v = shows as u32;
-        let mut f = blank_frame(region, v << 24 | v << 16 | v << 8 | 0xFF);
+        blank_frame(region, v << 24 | v << 16 | v << 8 | 0xFF)
+    }
+
+    /// The same with the panel's "I Want" heading, and `cursor` painted over
+    /// the tooltip.
+    fn frame(shows: u8, cursor: bool) -> ScreenshotData {
+        let mut f = elsewhere(shows);
+        fill_rect(&mut f, 130, 20, 160, 80, 0x555555FF);
         if cursor {
             fill_rect(&mut f, 500, 200, 20, 20, 0xFFFFFFFF);
         }
@@ -967,6 +1017,83 @@ mod tests {
         let (books, _, seen) = record_in(dir.path(), one, |_, _| {});
         assert_eq!(books.iter().filter(|b| !b.derived).count(), 1);
         assert_eq!(notes(&seen).last().unwrap(), paused);
+    }
+
+    /// A directory with the panel of [`frame`] already learned.
+    fn panel_known() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let panel = Panel::learn(None, &frame(BOOK_A, false), &text(DIVINE)).unwrap();
+        panel.save(dir.path()).unwrap();
+        dir
+    }
+
+    #[test]
+    fn pictures_without_the_exchange_are_not_read() {
+        let mut frames = Vec::new();
+        for shows in [10, 30, 50, 170, 220] {
+            frames.extend((0..3).map(|_| elsewhere(shows)));
+        }
+        frames.extend(hovers(&[BOOK_A]));
+        frames.extend((0..3).map(|_| elsewhere(10)));
+        let shots = frames.into_iter().map(Shot::Picture).collect();
+        let (books, reads, _) = record_in(panel_known().path(), shots, |_, _| {});
+        assert_eq!(books.iter().filter(|b| !b.derived).count(), 1);
+        assert_eq!(reads, MIN_READS as u32);
+    }
+
+    #[test]
+    fn closing_the_exchange_ends_the_book() {
+        let mut frames = hovers(&[BOOK_A]);
+        frames.extend((0..3).map(|_| elsewhere(10)));
+        frames.extend(hovers(&[BOOK_A]));
+        let shots = frames.into_iter().map(Shot::Picture).collect();
+        let (books, reads, _) = record_in(panel_known().path(), shots, |_, _| {});
+        // Read again from the start, and then recognised as the same book.
+        assert_eq!(books.iter().filter(|b| !b.derived).count(), 1);
+        assert_eq!(reads, 2 * MIN_READS as u32);
+    }
+
+    #[test]
+    fn the_first_book_teaches_the_panel() {
+        let dir = tempfile::tempdir().unwrap();
+        let shots = hovers(&[BOOK_A]).into_iter().map(Shot::Picture).collect();
+        record_in(dir.path(), shots, |_, _| {});
+        let panel = Panel::load(dir.path(), None).unwrap();
+        assert!(panel.shows(&frame(BOOK_B, false)));
+        assert!(!panel.shows(&elsewhere(BOOK_B)));
+
+        let region = ScreenRegion {
+            x: 1,
+            y: 2,
+            width: 3,
+            height: 4,
+        };
+        assert_eq!(Panel::load(dir.path(), Some(region)), None);
+        std::fs::write(dir.path().join("panel.json"), "{").unwrap();
+        assert_eq!(Panel::load(dir.path(), None), None);
+    }
+
+    #[test]
+    fn a_panel_that_no_longer_matches_is_overridden_after_a_while() {
+        let panel = Panel::learn(None, &frame(BOOK_A, false), &text(DIVINE));
+        assert!(panel.is_some());
+        let panel = Mutex::new(panel);
+        let events = |unseen| {
+            let (send, events) = std::sync::mpsc::sync_channel(QUEUE);
+            let shots: Vec<_> = (0..3).map(|_| Shot::Picture(elsewhere(BOOK_A))).collect();
+            capture(
+                &mut Queue(shots.into_iter()),
+                &Control::default(),
+                &Mutex::new(None),
+                &panel,
+                unseen,
+                send,
+            )
+            .unwrap();
+            events.iter().collect::<Vec<_>>()
+        };
+        assert!(events(UNSEEN).is_empty());
+        assert!(matches!(events(Duration::ZERO)[..], [Event::Scene(_)]));
     }
 
     #[test]
