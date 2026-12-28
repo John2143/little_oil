@@ -1,7 +1,7 @@
 //! Window and monitor geometry lookup for each Linux desktop.
 //!
 //! Each compositor is queried through its own CLI (`hyprctl`, `swaymsg`,
-//! `niri msg`). Every lookup is split into a pure parser (`*_in`, taking the
+//! `niri msg`), or its socket where that would cost too much. Every lookup is split into a pure parser (`*_in`, taking the
 //! tool's JSON output) and a thin command wrapper, so the parsers are unit
 //! tested against the fixtures in `tests/fixtures/desktops/`.
 //!
@@ -139,13 +139,38 @@ fn is_own_window(text: &str) -> bool {
 
 mod hyprland {
     use super::*;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::path::PathBuf;
+    use std::time::Duration;
 
     pub(super) fn game_window() -> Option<ScreenRegion> {
         game_window_in(&run("hyprctl", &["clients", "-j"])?)
     }
 
     pub(super) fn game_in_front() -> Option<bool> {
-        game_in_front_in(&run("hyprctl", &["activewindow", "-j"])?)
+        game_in_front_in(&ask("j/activewindow")?)
+    }
+
+    /// What `hyprctl` does, without starting a process: that takes 16 ms of
+    /// CPU time, too much for something asked every second.
+    fn ask(request: &str) -> Option<Vec<u8>> {
+        let ask = || -> std::io::Result<Vec<u8>> {
+            let var = |name| std::env::var_os(name).ok_or(std::io::ErrorKind::NotFound);
+            let socket = PathBuf::from(var("XDG_RUNTIME_DIR")?)
+                .join("hypr")
+                .join(var("HYPRLAND_INSTANCE_SIGNATURE")?)
+                .join(".socket.sock");
+            let mut stream = UnixStream::connect(socket)?;
+            stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+            stream.write_all(request.as_bytes())?;
+            let mut answer = Vec::new();
+            stream.read_to_end(&mut answer)?;
+            Ok(answer)
+        };
+        ask()
+            .inspect_err(|e| tracing::debug!(request, error = %e, "Hyprland did not answer"))
+            .ok()
     }
 
     pub(super) fn window_at(x: i32, y: i32) -> Option<ScreenRegion> {
