@@ -25,10 +25,11 @@ use super::{
 use crate::ScreenRegion;
 use crate::app::App;
 use crate::screenshot::ScreenshotData;
-use anyhow::Context;
+use anyhow::{Context, bail};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fs::{File, TryLockError};
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -392,6 +393,9 @@ fn record(
     on_status: &(dyn Fn() + Sync),
 ) -> anyhow::Result<()> {
     std::fs::create_dir_all(out_dir).with_context(|| format!("creating {}", out_dir.display()))?;
+    // Two recorders would save and upload every book twice. Closing the file
+    // unlocks it, however recording ends.
+    let _only_one = lock(out_dir)?;
     let update = |f: &dyn Fn(&mut Status)| {
         f(&mut status.lock());
         on_status();
@@ -406,10 +410,12 @@ fn record(
         }
     });
 
+    let panel = Panel::load(out_dir, cfg.region);
     // Where the tooltip opens: the same place every time, so once one was
-    // found only a change there is worth a read.
-    let tooltip: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
-    let panel = Mutex::new(Panel::load(out_dir, cfg.region));
+    // found, in this session or before, only a change there is worth a read.
+    // The panel glows and the game moves around it.
+    let tooltip = Mutex::new(panel.as_ref().map(|p| p.tooltip));
+    let panel = Mutex::new(panel);
     let (send, events) = std::sync::mpsc::sync_channel(QUEUE);
     let server = upload::Server::of(cfg);
     let (saved_one, on_saved) = std::sync::mpsc::channel();
@@ -491,8 +497,9 @@ fn record(
                 }
                 continue;
             };
-            if let Some(c) = parse::tooltip_columns(&text.plain) {
-                *tooltip.lock() = Some(c.bounds());
+            let opened = parse::tooltip_columns(&text.plain).map(|c| c.bounds());
+            if opened.is_some() {
+                *tooltip.lock() = opened;
             }
             let pair = Pair::of(&text);
             // A second attempt read a cut, which moves the words.
@@ -500,7 +507,8 @@ fn record(
                 && pair.want.is_some()
                 && pair.have.is_some()
                 && !panel.lock().as_ref().is_some_and(|p| p.shows(&scene.frame))
-                && let Some(learned) = Panel::learn(cfg.region, &scene.frame, &text)
+                && let Some(opened) = opened
+                && let Some(learned) = Panel::learn(cfg.region, &scene.frame, &text, opened)
             {
                 if let Err(e) = learned.save(out_dir) {
                     tracing::warn!("{e:#}");
@@ -553,6 +561,19 @@ fn record(
         s.note = None;
     });
     Ok(())
+}
+
+/// The lock held while recording into `out_dir`.
+fn lock(out_dir: &Path) -> anyhow::Result<File> {
+    let path = out_dir.join("record.lock");
+    let file = File::create(&path).with_context(|| format!("opening {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => bail!("Another little_oil is already recording"),
+        Err(TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("locking {}", path.display()))
+        }
+    }
 }
 
 /// Send every new picture of the exchange that holds still, and when the
@@ -1019,12 +1040,63 @@ mod tests {
         assert_eq!(notes(&seen).last().unwrap(), paused);
     }
 
-    /// A directory with the panel of [`frame`] already learned.
+    /// The panel of [`frame`].
+    fn panel() -> Panel {
+        let text = text(DIVINE);
+        let tooltip = parse::tooltip_columns(&text.plain).unwrap().bounds();
+        Panel::learn(None, &frame(BOOK_A, false), &text, tooltip).unwrap()
+    }
+
+    /// A directory with that panel already learned.
     fn panel_known() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let panel = Panel::learn(None, &frame(BOOK_A, false), &text(DIVINE)).unwrap();
-        panel.save(dir.path()).unwrap();
+        panel().save(dir.path()).unwrap();
         dir
+    }
+
+    #[test]
+    fn movement_beside_the_tooltip_is_not_read_even_before_the_first_hover() {
+        let mut frames = Vec::new();
+        for x in [0, 20, 40, 60] {
+            let mut f = frame(IDLE, false);
+            fill_rect(&mut f, x, 300, 20, 20, 0xFFFFFFFF);
+            frames.extend((0..3).map(|_| f.clone()));
+        }
+        frames.extend(hovers(&[BOOK_A]));
+        let shots = |frames: &[ScreenshotData]| frames.iter().cloned().map(Shot::Picture).collect();
+        let (books, reads, _) = record_in(panel_known().path(), shots(&frames), |_, _| {});
+        assert_eq!(books.iter().filter(|b| !b.derived).count(), 1);
+        assert_eq!(reads, 1 + MIN_READS as u32);
+        // Without a panel nothing tells the movement from a tooltip.
+        let dir = tempfile::tempdir().unwrap();
+        let (_, reads, _) = record_in(dir.path(), shots(&frames), |_, _| {});
+        assert_eq!(reads, 4 + MIN_READS as u32);
+    }
+
+    #[test]
+    fn only_one_recorder_runs_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = || {
+            let reader = Canned {
+                reads: Mutex::new(0),
+                garble: |_, _: &mut FrameText| {},
+            };
+            record(
+                &MarketWatchSettings::default(),
+                &mut Queue(Vec::new().into_iter()),
+                &reader,
+                dir.path(),
+                &Control::default(),
+                &Mutex::new(Status::default()),
+                &|| {},
+            )
+        };
+        let held = lock(dir.path()).unwrap();
+        let e = record().unwrap_err();
+        assert!(e.to_string().contains("already recording"), "{e:#}");
+        drop(held);
+        record().unwrap();
+        record().unwrap();
     }
 
     #[test]
@@ -1075,9 +1147,7 @@ mod tests {
 
     #[test]
     fn a_panel_that_no_longer_matches_is_overridden_after_a_while() {
-        let panel = Panel::learn(None, &frame(BOOK_A, false), &text(DIVINE));
-        assert!(panel.is_some());
-        let panel = Mutex::new(panel);
+        let panel = Mutex::new(Some(panel()));
         let events = |unseen| {
             let (send, events) = std::sync::mpsc::sync_channel(QUEUE);
             let shots: Vec<_> = (0..3).map(|_| Shot::Picture(elsewhere(BOOK_A))).collect();

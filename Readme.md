@@ -365,8 +365,12 @@ this needs the compositor's environment variable (`HYPRLAND_INSTANCE_SIGNATURE`,
 and on KDE and GNOME, recording never pauses.
 
 After the first book, pictures without the exchange panel are not read, except
-one every 30 seconds. What the panel looks like is kept in
-`market_watch/panel.json`; delete that file to learn it again.
+one every 30 seconds. What the panel looks like and where the tooltip opens are
+kept in `market_watch/panel.json`; delete that file to learn them again.
+
+`little_oil market-watch record` can run all the time, for example as a systemd
+user service: while the game is not in front it uses no CPU time. Only one
+little_oil records at a time, so *Record* in the panel then says so.
 
 Every hovered book becomes two lines of
 `$XDG_CONFIG_HOME/little_oil/market_watch/books.jsonl`: `id`, `version`,
