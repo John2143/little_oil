@@ -229,14 +229,26 @@ impl FakePoe {
         let origin = egui::pos2(MARKET_OFFSET.0, MARKET_OFFSET.1);
         let panel = egui::Rect::from_min_size(origin, egui::vec2(MARKET_SIZE.0, MARKET_SIZE.1));
         painter.rect_filled(panel, 0.0, MARKET_BG);
-        let text = |x: f32, y: f32, s: &str| {
+        let aligned = |align: egui::Align2, x: f32, y: f32, s: &str| {
             painter.text(
                 origin + egui::vec2(x, y),
-                egui::Align2::LEFT_CENTER,
+                align,
                 s,
                 egui::FontId::proportional(20.0),
                 MARKET_TEXT,
             );
+        };
+        let text = |x: f32, y: f32, s: &str| aligned(egui::Align2::LEFT_CENTER, x, y, s);
+        // As in the game, the Stock heading and its numbers share a centre,
+        // and the arrow of the last row stands left of the ratios.
+        let stock_column = |y: f32, s: &str| aligned(egui::Align2::CENTER_CENTER, 465.0, y, s);
+        let ratio_column = |y: f32, s: &str| {
+            let x = if s.starts_with(['<', '>']) {
+                303.0
+            } else {
+                320.0
+            };
+            text(x, y, s);
         };
         text(70.0, 30.0, "I WANT");
         // As in the game, the names start left of their headings.
@@ -245,7 +257,7 @@ impl FakePoe {
         text(561.0, 62.0, "Chaos Orb");
         text(320.0, 120.0, "AVAILABLE TRADES");
         text(330.0, 152.0, "Ratio");
-        text(500.0, 152.0, "Stock");
+        stock_column(152.0, "Stock");
         let available = [
             ("1 : 27.40", "50"),
             ("1 : 27.44", "18"),
@@ -256,12 +268,12 @@ impl FakePoe {
         ];
         for (i, (ratio, stock)) in available.iter().enumerate() {
             let y = 190.0 + i as f32 * 28.0;
-            text(320.0, y, ratio);
-            text(500.0, y, stock);
+            ratio_column(y, ratio);
+            stock_column(y, stock);
         }
         text(320.0, 400.0, "COMPETING TRADES");
         text(330.0, 432.0, "Ratio");
-        text(500.0, 432.0, "Stock");
+        stock_column(432.0, "Stock");
         let competing = [
             ("1 : 27.40", "2,000"),
             ("1 : 27.38", "1,533"),
@@ -272,8 +284,8 @@ impl FakePoe {
         ];
         for (i, (ratio, stock)) in competing.iter().enumerate() {
             let y = 470.0 + i as f32 * 28.0;
-            text(320.0, y, ratio);
-            text(500.0, y, stock);
+            ratio_column(y, ratio);
+            stock_column(y, stock);
         }
     }
 

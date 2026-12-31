@@ -28,6 +28,11 @@
 //! both; each row takes its ratio and stock from the inverted pass, falling
 //! back to the plain pass when one fails to parse.
 //!
+//! The tooltip draws a line between the columns and a border around them, and
+//! OCR reads both as glyphs (`V`, `1`, `"`). The game centres the "Stock"
+//! heading and every stock number in the same column, so the heading tells
+//! where the lines are and which digits cannot be part of a stock.
+//!
 //! A side without orders has no table. The game says "There are no available
 //! trades for these two items." (or "competing") instead, in a line that the
 //! other table may partly cover, or that covers that table's heading. The
@@ -225,18 +230,8 @@ pub(crate) fn parse(text: &FrameText) -> Option<Book> {
         let pairs = pair_rows(plain, inverted, tol);
         let last = pairs.len().saturating_sub(1);
         for (n, (p, i)) in pairs.into_iter().enumerate() {
-            // A word spanning both columns ("1:27.4050") cannot be split
-            // safely, so that pass gives the row no values.
-            let readable = |r: &&RawRow| !r.merged;
-            let (pr, ir) = (p.filter(readable), i.filter(readable));
-            let ratio = agreed_ratio(
-                ir.and_then(|r| ratio_in_words(&r.ratio)),
-                pr.and_then(|r| ratio_in_words(&r.ratio)),
-            );
-            let stock = agreed(
-                ir.and_then(|r| parse_stock(&r.stock)),
-                pr.and_then(|r| parse_stock(&r.stock)),
-            );
+            let ratio = agreed_ratio(i.and_then(|r| r.price), p.and_then(|r| r.price));
+            let stock = agreed(i.and_then(|r| r.amount), p.and_then(|r| r.amount));
             let seen = || [p, i].into_iter().flatten();
             let cy = seen().map(|r| r.cy).min().expect("a pair has a row");
             let row = row_index(section, pitch, cy);
@@ -430,6 +425,14 @@ pub(super) fn in_order(levels: Vec<Level>, ascending: bool) -> Vec<Level> {
         .collect()
 }
 
+/// The Stock column, measured from its heading: the game centres the heading
+/// and every number in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StockColumn {
+    centre: i32,
+    width: i32,
+}
+
 /// Band and column split of one table.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Section {
@@ -439,10 +442,15 @@ struct Section {
     bottom: i32,
     left: i32,
     right: i32,
-    /// Words centred left of this x are ratio text, right of it stock.
+    /// Words centred left of this x are ratio text, right of it stock. With a
+    /// `stock` column it is on the line drawn between the columns, else
+    /// between the headings that were found.
     split_x: i32,
-    /// y centre of the Ratio/Stock column headings, when OCR found them.
+    /// y centre of the Ratio/Stock column headings, when OCR found them here
+    /// or in the other table, which has them equally far below its heading.
     header_cy: Option<i32>,
+    /// Set when OCR found a "Stock" heading in either table.
+    stock: Option<StockColumn>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -691,6 +699,10 @@ fn find_geometry(lines: &[Line], empty: NoTrades) -> Option<Geometry> {
             split_x,
             header_cy: (!headers.is_empty())
                 .then(|| headers.iter().sum::<i32>() / headers.len() as i32),
+            stock: stock.map(|s| StockColumn {
+                centre: s.cx(),
+                width: (s.w as f64 * 1.9).round() as i32,
+            }),
         };
         (section, sure)
     };
@@ -729,6 +741,34 @@ fn find_geometry(lines: &[Line], empty: NoTrades) -> Option<Geometry> {
     }
     if let Some((s, _)) = tables.iter_mut().flatten().last() {
         s.bottom = bottom;
+    }
+
+    // Better than the split and extent above, where a Stock heading allows it.
+    let stock = tables.iter().flatten().find_map(|(s, _)| s.stock);
+    if let Some(StockColumn { centre, width }) = stock {
+        for (s, _) in tables.iter_mut().flatten() {
+            s.split_x = centre - width / 2;
+            s.left = s.split_x - width * 5 / 4;
+            s.right = s.split_x + width;
+            s.stock = stock;
+        }
+    }
+
+    // A table whose column headings were not read has them as far below its
+    // own heading as the other table does.
+    if let ([Some((a, _)), Some((c, _))], Some(a_word), Some(c_word)) =
+        (&mut tables, available, competing)
+    {
+        let (a_cy, c_cy) = (a.header_cy, c.header_cy);
+        for (own, own_word, other_cy, other_word) in
+            [(a, a_word, c_cy, c_word), (c, c_word, a_cy, a_word)]
+        {
+            if let (None, Some(h)) = (own.header_cy, other_cy) {
+                let header_cy = own_word.cy() + h - other_word.cy();
+                own.header_cy = Some(header_cy);
+                own.top = own.top.max(header_cy);
+            }
+        }
     }
 
     let first_table = available.or(competing).expect("checked above");
@@ -770,10 +810,12 @@ fn row_tolerance(text: &FrameText) -> i32 {
 struct RawRow {
     cy: i32,
     /// Words left of the column split, in reading order.
+    /// A word that straddles the split is in both `ratio` and `stock`.
     ratio: Vec<String>,
     stock: String,
-    /// A word straddles the column split; it is in both `ratio` and `stock`.
-    merged: bool,
+    /// The values, when the row's words give them safely.
+    price: Option<[f64; 2]>,
+    amount: Option<u64>,
     /// The ratio text carries the `<`/`>` of the past-the-list row.
     beyond_mark: bool,
 }
@@ -800,6 +842,14 @@ fn rows(lines: &[Line], section: &Section, tol: i32) -> Vec<RawRow> {
                 .iter()
                 .any(|t| is_word(w, t, 1))
         })
+        // Nor is the line drawn between the columns: no number starts there,
+        // except a stock in the millions, which fills its column.
+        .filter(|w| {
+            section.stock.is_none_or(|StockColumn { width, .. }| {
+                let line = section.split_x - width * 12 / 100..=section.split_x + width * 4 / 100;
+                !line.contains(&w.x) || (w.x >= section.split_x && w.w > width / 2)
+            })
+        })
         .collect();
     inside.sort_by_key(|w| (w.cy(), w.x));
 
@@ -813,10 +863,9 @@ fn rows(lines: &[Line], section: &Section, tol: i32) -> Vec<RawRow> {
     out.into_iter()
         .map(|(cy, mut row)| {
             row.sort_by_key(|w| w.x);
-            let straddles = |w: &&Word| w.x < section.split_x && w.x + w.w > section.split_x;
             let side = |right: bool| {
                 row.iter()
-                    .filter(|w| straddles(w) || (w.cx() >= section.split_x) == right)
+                    .filter(|w| section.straddles(w) || (w.cx() >= section.split_x) == right)
                     .map(|w| w.text.clone())
                     .collect::<Vec<_>>()
             };
@@ -826,11 +875,89 @@ fn rows(lines: &[Line], section: &Section, tol: i32) -> Vec<RawRow> {
                 cy,
                 ratio,
                 stock: side(true).join(" "),
-                merged: row.iter().any(straddles),
+                price: read_ratio(&row, section),
+                amount: read_stock(&row, section),
                 beyond_mark,
             }
         })
         .collect()
+}
+
+impl Section {
+    fn straddles(&self, w: &Word) -> bool {
+        w.x < self.split_x && w.x + w.w > self.split_x
+    }
+}
+
+/// The ratio in one row's words, sorted by x.
+///
+/// A word that straddles the column split may hold digits of the stock
+/// (`1:27.4050`), which cannot be split safely. Only one that ends just past
+/// it, with the stock in a word of its own, is a ratio that reaches over the
+/// drawn line.
+fn read_ratio(row: &[&Word], section: &Section) -> Option<[f64; 2]> {
+    let has_digit = |w: &Word| w.text.chars().any(|c| c.is_ascii_digit());
+    let mut texts = Vec::new();
+    for w in row {
+        if section.straddles(w) {
+            let end = w.x + w.w;
+            let width = section.stock?.width;
+            let only_reaches_over = w.cx() < section.split_x
+                && end <= section.split_x + width * 15 / 100
+                && row.iter().any(|q| q.x > end && has_digit(q));
+            if !only_reaches_over {
+                return None;
+            }
+        } else if w.cx() >= section.split_x {
+            continue;
+        }
+        texts.push(w.text.clone());
+    }
+    // The game always shows one side as 1.
+    let read = |texts: &[String]| ratio_in_words(texts).filter(|r| r.contains(&1.0));
+    read(&texts).or_else(|| {
+        // A speck read as a dot after the colon (`1:.44.92`).
+        let colons = texts.iter().flat_map(|t| t.matches([':', ';'])).count();
+        let undotted = |t: &String| t.replace(":.", ":").replace(";.", ";");
+        (colons == 1)
+            .then(|| texts.iter().map(undotted).collect::<Vec<_>>())
+            .and_then(|texts| read(&texts))
+    })
+}
+
+/// The stock in one row's words, sorted by x: digits that stand together in
+/// the middle of the column. The tooltip's border, read as a `1`, is not.
+fn read_stock(row: &[&Word], section: &Section) -> Option<u64> {
+    let mut number: Vec<&Word> = Vec::new();
+    for &w in row {
+        if section.straddles(w) {
+            // Without a measured column nothing tells a ratio that reaches
+            // over the split from one that swallowed the stock.
+            section.stock?;
+            if w.cx() >= section.split_x {
+                return None;
+            }
+        } else if w.cx() >= section.split_x {
+            number.push(w);
+        }
+    }
+    let end = |w: &Word| w.x + w.w;
+    if number
+        .windows(2)
+        .any(|w| 2 * (w[1].x - end(w[0])) >= w[0].h)
+    {
+        return None;
+    }
+    if let Some(StockColumn { centre, width }) = section.stock {
+        let left = number.first()?.x;
+        let right = number.iter().map(|w| end(w)).max()?;
+        let off_centre = ((left + right) as f64 / 2.0 - centre as f64).abs();
+        if off_centre > width as f64 * 0.06 {
+            return None;
+        }
+    }
+    let text: String = number.iter().map(|w| w.text.as_str()).collect();
+    parse_stock(&text.replace(['"', '-'], ""))
 }
 
 /// Whether ratio text carries the arrow of the past-the-list row. OCR reads
@@ -1693,6 +1820,84 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rows_beside_the_tooltip_lines_are_read_and_misread_nothing() {
+        // Frames recorded with the default region. The drawn line and the
+        // border were read as glyphs beside the numbers, which used to turn a
+        // stock of 1 into 11 and hide the best prices.
+        let atalui = truth(
+            [
+                (725.0, 1),
+                (731.0, 1),
+                (732.0, 1),
+                (738.0, 1),
+                (740.0, 1),
+                (740.0, 12),
+            ],
+            [
+                (672.0, 672),
+                (671.0, 671),
+                (670.0, 670),
+                (662.0, 662),
+                (661.0, 661),
+                (661.0, 6_007),
+            ],
+        );
+        // The Competing table's column headings were not read.
+        let echoes = truth(
+            [
+                (44.80, 5),
+                (44.92, 12),
+                (45.0, 124),
+                (45.12, 16),
+                (45.25, 12),
+                (45.25, 1_195),
+            ],
+            [
+                (44.67, 134),
+                (44.50, 534),
+                (44.0, 484),
+                (43.50, 5_229),
+                (43.0, 22_274),
+                (43.0, 51_949),
+            ],
+        );
+        let echoes_later = truth(
+            [
+                (44.92, 12),
+                (45.0, 122),
+                (45.12, 16),
+                (45.25, 12),
+                (46.0, 169),
+                (46.0, 1_026),
+            ],
+            [
+                (44.50, 445),
+                (44.0, 396),
+                (43.50, 5_229),
+                (43.0, 22_274),
+                (42.50, 425),
+                (42.50, 51_524),
+            ],
+        );
+        let cases = [
+            (include_str!("testdata/atalui_chaos_region.json"), atalui, 9),
+            (
+                include_str!("testdata/echoes_chaos_region.json"),
+                echoes,
+                10,
+            ),
+            (
+                include_str!("testdata/echoes_chaos_later_region.json"),
+                echoes_later,
+                11,
+            ),
+        ];
+        for (json, truth, min_read) in cases {
+            reads_without_misreads(&fixture(json), truth, min_read);
+        }
+    }
+
+    #[test]
     fn a_lost_decimal_point_is_dropped_even_in_price_order() {
         let lv = |b: f64| Level {
             ratio: [1.0, b],
@@ -1773,10 +1978,99 @@ pub(crate) mod tests {
         let c = tooltip_columns(&reference_text().plain).unwrap();
         // MARKET RATIO at y=10, last row bottom at 266, padded by 14.
         assert_eq!((c.y0, c.y1), (-4, 280));
-        // Tables span 110..335; "Lesser" (x=10) and "Artificer's" (x=330..)
-        // fall outside or on the edge. Ratio ends at 210, Stock starts at 245.
-        assert_eq!((c.x0, c.split, c.x1), (110, 227, 335));
+        // The Stock heading (45 wide, centred at 267) makes its column 86
+        // wide, from the drawn line at 224. "Lesser" (x=10) and "Artificer's"
+        // (x=330) fall outside.
+        assert_eq!((c.x0, c.split, c.x1), (117, 224, 310));
         assert_eq!(tooltip_columns(&[]), None);
+    }
+
+    #[test]
+    fn a_glyph_of_the_drawn_line_is_not_part_of_the_stock() {
+        let mut text = reference_text();
+        for lines in [&mut text.plain, &mut text.inverted] {
+            lines.push(line(vec![w("V", 220, 84, 8)]));
+        }
+        assert_eq!(parse(&text), parse(&reference_text()));
+    }
+
+    #[test]
+    fn a_stock_that_fills_its_column_is_not_the_drawn_line() {
+        let mut text = reference_text();
+        for lines in [&mut text.plain, &mut text.inverted] {
+            for l in lines {
+                for word in l.words.iter_mut().filter(|w| w.text == "64") {
+                    *word = w("1,431,668", 225, 84, 84);
+                }
+            }
+        }
+        let book = parse(&text).unwrap();
+        assert_eq!(book.available[0], level([1.0, 4.0], 1_431_668, 0));
+    }
+
+    #[test]
+    fn a_glyph_of_the_border_does_not_join_the_stock() {
+        let mut text = reference_text();
+        // The second row's "2", then the border: not 21.
+        text.plain.push(line(vec![w("1", 300, 100, 6)]));
+        let book = parse(&text).unwrap();
+        assert_eq!(book.available.len(), 2);
+        assert_eq!(book.available[1].row, Some(2));
+        assert_eq!(book.unparsed_rows, 1);
+    }
+
+    #[test]
+    fn a_stock_off_the_centre_of_its_column_is_unread() {
+        let mut text = reference_text();
+        // The second row's "2" went unseen and only the border is left: not 1.
+        for l in &mut text.plain {
+            l.words.retain(|w| w.text != "2" || w.y != 100);
+        }
+        text.plain.push(line(vec![w("1", 300, 100, 6)]));
+        let book = parse(&text).unwrap();
+        assert_eq!(book.available.len(), 2);
+        assert_eq!(book.unparsed_rows, 1);
+    }
+
+    #[test]
+    fn a_ratio_reaching_just_past_the_line_is_read() {
+        let mut text = reference_text();
+        // The line is at 224 and the stock "64" stands alone at 260.
+        text.inverted[4] = line(vec![w("1:4", 175, 84, 55), w("64", 260, 84, 18)]);
+        assert_eq!(parse(&text), parse(&reference_text()));
+        // Without a stock of its own, the word may have swallowed it.
+        for lines in [&mut text.plain, &mut text.inverted] {
+            for l in lines {
+                l.words.retain(|w| w.text != "64");
+            }
+        }
+        assert_eq!(parse(&text).unwrap().available[0].ratio, [1.0, 5.0]);
+    }
+
+    #[test]
+    fn a_dot_after_the_colon_is_a_speck() {
+        let mut text = reference_text();
+        for (lines, old) in [(&mut text.plain, "10"), (&mut text.inverted, "?1:10")] {
+            for l in lines.iter_mut().filter(|l| l.words[0].y == 116) {
+                for w in l.words.iter_mut().filter(|w| w.text == old) {
+                    w.text = if old == "10" { "?" } else { "1:.44.92" }.into();
+                }
+            }
+        }
+        let book = parse(&text).unwrap();
+        assert_eq!(book.available[2], level([1.0, 44.92], 1, 2));
+        assert_eq!(book.unparsed_rows, 0);
+    }
+
+    #[test]
+    fn a_table_without_column_headings_still_numbers_its_rows() {
+        for y in [68, 188] {
+            let mut text = reference_text();
+            for lines in [&mut text.plain, &mut text.inverted] {
+                lines.retain(|l| l.words[0].y != y);
+            }
+            assert_eq!(parse(&text), parse(&reference_text()), "y={y}");
+        }
     }
 
     /// `reference_text` with only the `shown` table left, and `sentence` in a
@@ -1870,7 +2164,10 @@ pub(crate) mod tests {
         ));
         assert!(book.available_empty && !book.competing_empty);
         assert_eq!(book.available, []);
-        assert_eq!(book.competing, [level([1.0, 10.0], 10, 1)]);
+        assert_eq!(
+            book.competing,
+            [level([1.0, 40.0], 520, 0), level([1.0, 10.0], 10, 1)]
+        );
 
         // OCR reads "COMPETING TRADES efor these two itens" as one line,
         // which does not say that there are no competing trades.
@@ -1886,6 +2183,7 @@ pub(crate) mod tests {
             [
                 level([1.0, 5.0], 365, 0),
                 level([1.0, 1.0], 6, 1),
+                level([3.0, 1.0], 10, 2),
                 level([6.0, 1.0], 1, 4),
                 last
             ]
