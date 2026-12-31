@@ -27,7 +27,8 @@
           buildInputs = [ pkgs.udev ] ++ guiLibs;
           postInstall = ''
             wrapProgram $out/bin/little_oil \
-              --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath guiLibs}
+              --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath guiLibs} \
+              --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.grim ]}
           '';
         };
         devShells.default = pkgs.mkShell {

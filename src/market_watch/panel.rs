@@ -8,9 +8,10 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// How the panel's "I Want" heading looks. It is always in the same place and,
-/// unlike the tooltip, there for every market. Learned from the first book
-/// read and kept in `panel.json`, so it fits any resolution and region.
+/// How the panel's "I Want" heading looks, and where its tooltip opens. The
+/// heading is always in the same place and, unlike the tooltip, there for
+/// every market. Learned from the first book read and kept in `panel.json`, so
+/// it fits any resolution and region.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Panel {
     /// The capture region it was learned in.
@@ -18,6 +19,8 @@ pub(super) struct Panel {
     /// `(x0, y0, x1, y1)` in frame pixels.
     area: (usize, usize, usize, usize),
     luma: Vec<u8>,
+    /// `(x0, y0, x1, y1)` of the tooltip's tables in frame pixels.
+    pub(super) tooltip: (i32, i32, i32, i32),
 }
 
 impl Panel {
@@ -26,11 +29,12 @@ impl Panel {
     /// shifted one pixel, and other places by 21 or more.
     const SAME: u64 = 8;
 
-    /// The heading in `frame`, of which `text` is a read.
+    /// The panel in `frame`, of which `text` is a read that found `tooltip`.
     pub(super) fn learn(
         region: Option<ScreenRegion>,
         frame: &ScreenshotData,
         text: &FrameText,
+        tooltip: (i32, i32, i32, i32),
     ) -> Option<Self> {
         let word = names::want_heading(text)?;
         let clip = |v: i32, max: usize| (v.max(0) as usize).min(max);
@@ -44,6 +48,7 @@ impl Panel {
             region,
             area,
             luma: Pixels::luma(frame, area).collect(),
+            tooltip,
         })
     }
 
