@@ -370,7 +370,10 @@ kept in `market_watch/panel.json`; delete that file to learn them again.
 
 `little_oil market-watch record` can run all the time, for example as a systemd
 user service: while the game is not in front it uses no CPU time. Only one
-little_oil records at a time, so *Record* in the panel then says so.
+little_oil records at a time, so *Record* in the panel then says so. It reads
+the settings only when it starts: restart it after changing them. Change
+`market_watch.league` when you start playing another league, or its books are
+saved and uploaded under the old one.
 
 Every hovered book becomes two lines of
 `$XDG_CONFIG_HOME/little_oil/market_watch/books.jsonl`: `id`, `version`,
