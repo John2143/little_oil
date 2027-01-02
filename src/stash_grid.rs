@@ -1,4 +1,4 @@
-//! Calibrated grid geometry (quad 24x24, map 12x7) with search-highlight
+//! Calibrated grid geometry (quad 24x24, map 12x7, merchant 12x12) with search-highlight
 //! probes and detection.
 use crate::screenshot::{Rect, ScreenshotData};
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,9 @@ pub const QUAD_COLS: usize = 24;
 pub const QUAD_ROWS: usize = 24;
 pub const MAP_COLS: usize = 12;
 pub const MAP_ROWS: usize = 7;
+/// Merchant window (the in-game shop tabs) is 12x12.
+pub const MERCHANT_COLS: usize = 12;
+pub const MERCHANT_ROWS: usize = 12;
 
 /// Calibrated grid geometry (quad tab, map tab, …), in frame-pixel space
 /// (relative to the game window region). Convert to screen with
@@ -30,6 +33,7 @@ pub struct CellGrid<const C: usize, const R: usize> {
 
 pub type StashGrid = CellGrid<QUAD_COLS, QUAD_ROWS>;
 pub type MapGrid = CellGrid<MAP_COLS, MAP_ROWS>;
+pub type MerchantGrid = CellGrid<MERCHANT_COLS, MERCHANT_ROWS>;
 
 impl<const C: usize, const R: usize> Serialize for CellGrid<C, R> {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {

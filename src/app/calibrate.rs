@@ -3,7 +3,9 @@
 
 use super::{App, prompt_enter};
 use crate::screenshot::{Rect, ScreenshotData};
-use crate::stash_grid::{CellGrid, MAP_COLS, MAP_ROWS, QUAD_COLS, QUAD_ROWS};
+use crate::stash_grid::{
+    CellGrid, MAP_COLS, MAP_ROWS, MERCHANT_COLS, MERCHANT_ROWS, QUAD_COLS, QUAD_ROWS,
+};
 use crate::{NamedPoint, ScreenRegion, Settings};
 use anyhow::bail;
 
@@ -73,7 +75,7 @@ impl App {
     fn calibrate_grid<const C: usize, const R: usize>(
         &self,
         region: ScreenRegion,
-        label: &str, // "stash" | "map"
+        label: &str, // "stash" | "map" | "merchant"
         noun: &str,  // "item" | "map"
         save: impl FnOnce(&mut Settings, CellGrid<C, R>),
     ) -> anyhow::Result<()> {
@@ -256,6 +258,30 @@ impl App {
         })
     }
 
+    /// Calibrate the merchant window grid for one game (`poe1` or `poe2`).
+    pub(crate) fn calibrate_merchant(&self, game: &str) -> anyhow::Result<()> {
+        if !matches!(game, "poe1" | "poe2") {
+            bail!("unknown game '{game}' — use poe1 or poe2");
+        }
+        let snapshot = { self.settings.read().clone() };
+
+        let _game_region = snapshot.game_window_region.ok_or_else(|| {
+            anyhow::anyhow!("Game window region not set — open the GUI Setup tab or run: little_oil set-region window")
+        })?;
+        let merchant_region = snapshot.merchant_region.ok_or_else(|| {
+            anyhow::anyhow!("Merchant region not set — run: little_oil set-region merchant")
+        })?;
+
+        self.calibrate_grid::<MERCHANT_COLS, MERCHANT_ROWS>(
+            merchant_region,
+            "merchant",
+            "item",
+            |s, g| {
+                s.merchant_grids.insert(game.to_owned(), g);
+            },
+        )
+    }
+
     /// Select one box around a named clickable target in the GUI picker and
     /// upsert it into `points`.
     /// Idempotent: re-running overwrites the entry for the same name. Points are
@@ -292,8 +318,13 @@ impl App {
             "market" => {
                 "Select the MARKET region: the Currency Exchange panel with both item names and the hovered Market Ratio tooltip"
             }
+            "merchant" => {
+                "Select the MERCHANT window grid region (top-left slot to bottom-right slot)"
+            }
             other => {
-                bail!("unknown region '{other}' — use inventory, stash, window, map or market")
+                bail!(
+                    "unknown region '{other}' — use inventory, stash, window, map, market or merchant"
+                )
             }
         };
         let region = crate::gui::run_region_picker(self, name, prompt)?;
@@ -305,6 +336,7 @@ impl App {
                 "window" => settings.game_window_region = Some(region),
                 "map" => settings.map_region = Some(region),
                 "market" => settings.market_watch.region = Some(region),
+                "merchant" => settings.merchant_region = Some(region),
                 _ => unreachable!("region name validated above"),
             }
         }

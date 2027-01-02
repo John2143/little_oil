@@ -78,6 +78,12 @@ pub struct Settings {
     pub map_region: Option<ScreenRegion>,
     #[serde(default)]
     pub map_grid: Option<stash_grid::MapGrid>,
+    #[serde(default)]
+    pub merchant_region: Option<ScreenRegion>,
+    /// Merchant window grid per game (`poe1`, `poe2`). big_oil's overlay reads
+    /// these to frame stale listings.
+    #[serde(default)]
+    pub merchant_grids: BTreeMap<String, stash_grid::MerchantGrid>,
     /// Named clickable points (currency slots, filter button, …), screen space.
     #[serde(default)]
     pub points: Option<Vec<NamedPoint>>,
@@ -149,6 +155,8 @@ fn default_settings() -> Settings {
         stash_grid: None,
         map_region: None,
         map_grid: None,
+        merchant_region: None,
+        merchant_grids: BTreeMap::new(),
         points: None,
         hotkeys: None,
         setup_complete: false,
@@ -309,6 +317,36 @@ mod tests {
 
         let loaded: Settings = load_config::<Settings>(&path, None).expect("load back");
         assert_eq!(settings_value(&loaded), settings_value(&original));
+    }
+
+    #[test]
+    fn merchant_grids_are_kept_per_game() {
+        // A config written before the merchant window existed still loads.
+        let mut old = settings_value(&default_settings());
+        let fields = old.as_object_mut().unwrap();
+        fields.remove("merchant_region").unwrap();
+        fields.remove("merchant_grids").unwrap();
+        let mut settings: Settings = serde_json::from_value(old).expect("old config must load");
+        assert!(settings.merchant_grids.is_empty());
+
+        let cell = |x, y| crate::screenshot::Rect {
+            x,
+            y,
+            width: 50,
+            height: 50,
+        };
+        for (game, left) in [("poe1", 10), ("poe2", 20)] {
+            let grid = stash_grid::MerchantGrid::from_corners(
+                cell(left, 30),
+                cell(left + 50 * 11, 30 + 50 * 11),
+                0,
+            )
+            .unwrap();
+            settings.merchant_grids.insert(game.to_owned(), grid);
+        }
+        let loaded: Settings = serde_json::from_value(settings_value(&settings)).unwrap();
+        assert_eq!(loaded.merchant_grids["poe1"].cols[0], 10);
+        assert_eq!(loaded.merchant_grids["poe2"].cols[11], 20 + 50 * 11);
     }
 
     #[test]

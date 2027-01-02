@@ -257,9 +257,10 @@ Usage: little_oil [COMMAND]
   calibrate-pointer       Measure the pointer scale (run once per machine)
   calibrate-stash         Calibrate the 24x24 quad tab grid
   calibrate-map           Calibrate the 12x7 map tab grid
+  calibrate-merchant <poe1|poe2>   Calibrate the 12x12 merchant window grid (for big_oil's overlay)
   calibrate-point <NAME>  Pick and save one named clickable point
   calibrate-currency      Calibrate the ten currency slots
-  set-region <inventory|stash|window|map|market>   Pick and save a screen region
+  set-region <inventory|stash|window|map|market|merchant>   Pick and save a screen region
   keybinds                Print ready-to-paste keybind snippets
   market-watch            Prompt for each market and read its order book
   market-watch record     Log every order book you hover, until Ctrl-C
@@ -286,8 +287,8 @@ original set, not the clap surface:
 ```
 help, version
 empty, emptyr
-set-region <inventory|stash|window|map>
-calibrate-pointer, calibrate-stash, calibrate-map, calibrate-point <name>, calibrate-currency
+set-region <inventory|stash|window|map|market|merchant>
+calibrate-pointer, calibrate-stash, calibrate-map, calibrate-merchant <poe1|poe2>, calibrate-point <name>, calibrate-currency
 click <name>, click map <col> <row>
 stash <click|copy> [times]
 pull <delay>, div <delay>

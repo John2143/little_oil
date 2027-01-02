@@ -23,10 +23,11 @@ help: Show this menu
 version: Print version and exit
 empty: Empty the inventory into the stash (ctrl+left click)
 emptyr: Empty the inventory into the stash (ctrl+right click)
-set-region <inventory|stash|window|map>: Select and save a screen region
+set-region <inventory|stash|window|map|market|merchant>: Select and save a screen region
 calibrate-pointer: Measure pointer scale (run once per machine)
 calibrate-stash: Calibrate the 24x24 quad tab grid (3 positions, base + search capture each)
 calibrate-map: Calibrate the 12x7 map tab grid (3 positions, base + search capture each)
+calibrate-merchant <poe1|poe2>: Calibrate the 12x12 merchant window grid
 calibrate-point <name>: Drag a small box in the GUI picker and save it as a named clickable point
 calibrate-currency: Calibrate the 10 currency slots (transmute, alt, annul, chance, augment, regal, chaos, scour, alchemy, exalt)
 click <name>: Click a calibrated point (e.g. filter, chaos)

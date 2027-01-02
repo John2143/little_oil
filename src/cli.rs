@@ -78,6 +78,12 @@ enum Cmd {
     CalibrateStash,
     /// Calibrate the 12x7 map tab grid
     CalibrateMap,
+    /// Calibrate the 12x12 merchant window grid for one game
+    CalibrateMerchant {
+        /// Which game's merchant window is open
+        #[arg(value_enum)]
+        game: GameName,
+    },
     /// Calibrate one named clickable point
     CalibratePoint {
         /// Point name (e.g. filter, chaos, augment)
@@ -142,6 +148,7 @@ enum RegionName {
     Window,
     Map,
     Market,
+    Merchant,
 }
 
 impl RegionName {
@@ -152,6 +159,24 @@ impl RegionName {
             RegionName::Window => "window",
             RegionName::Map => "map",
             RegionName::Market => "market",
+            RegionName::Merchant => "merchant",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum GameName {
+    #[value(name = "poe1")]
+    Poe1,
+    #[value(name = "poe2")]
+    Poe2,
+}
+
+impl GameName {
+    fn as_str(self) -> &'static str {
+        match self {
+            GameName::Poe1 => "poe1",
+            GameName::Poe2 => "poe2",
         }
     }
 }
@@ -171,6 +196,7 @@ const EXPLICIT_IDS: &[&str] = &[
     "calibrate-pointer",
     "calibrate-stash",
     "calibrate-map",
+    "calibrate-merchant",
     "calibrate-point",
     "calibrate-currency",
     "set-region",
@@ -278,6 +304,12 @@ pub(crate) fn run(app: App, args: &[String]) -> anyhow::Result<()> {
         "calibrate-pointer" => calibrate_pointer(&app),
         "calibrate-stash" => app.calibrate_stash(),
         "calibrate-map" => app.calibrate_map(),
+        "calibrate-merchant" => {
+            let game = sub
+                .get_one::<GameName>("game")
+                .expect("clap requires the game name");
+            app.calibrate_merchant(game.as_str())
+        }
         "calibrate-point" => {
             let name = sub
                 .get_one::<String>("name")
@@ -490,6 +522,21 @@ mod tests {
                 .get_one::<RegionName>("region"),
             Some(&RegionName::Inventory)
         );
+
+        for (name, game) in [("poe1", GameName::Poe1), ("poe2", GameName::Poe2)] {
+            let merchant = parse(&["little_oil", "calibrate-merchant", name]).unwrap();
+            assert_eq!(
+                merchant
+                    .subcommand_matches("calibrate-merchant")
+                    .unwrap()
+                    .get_one::<GameName>("game"),
+                Some(&game)
+            );
+            assert_eq!(game.as_str(), name);
+        }
+        assert!(parse(&["little_oil", "calibrate-merchant"]).is_err());
+        assert!(parse(&["little_oil", "calibrate-merchant", "poe3"]).is_err());
+        parse(&["little_oil", "set-region", "merchant"]).unwrap();
 
         parse(&["little_oil", "roll", "rolls/x.json", "3"]).unwrap();
         parse(&["little_oil", "chaos", "5"]).unwrap();
